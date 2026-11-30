@@ -1103,7 +1103,7 @@ function getGeminiCategory(merchantName) {
     "Into ONE of these categories: [" + myCategories + ", Uncategorized].\n" +
     "Instructions:\n" +
     "1. Use Google Search to look up the merchant name (search both the exact name and its Hebrew transliteration / Israeli business name, e.g. 'KOKPIT 67' -> 'קוקפיט 67') to verify what type of business it actually is.\n" +
-    "2. Do NOT misclassify figurative or brand-style names literally (for example, 'KOKPIT 67' is a cocktail bar/pub in Givatayim, NOT aviation/Transport). However, when the merchant name explicitly contains an unmistakable business-type word (such as 'שווארמה', 'פלאפל', 'שיפודי', 'פיצה', 'מאפייה', 'בייקרי', 'מסעדה', 'סופרמרקט', 'בית מרקחת', 'Shawarma', 'Falafel', 'Pizza', 'Bakery', 'Restaurant', 'Supermarket', 'Pharmacy'), DO classify it by that business type even if Google Search finds multiple branches or no website.\n" +
+    "2. Do NOT misclassify figurative or brand-style names literally (for example, 'KOKPIT 67' is a cocktail bar/pub in Givatayim, NOT aviation/Transport). However, when the merchant name explicitly contains an unmistakable business-type word (such as 'שווארמה', 'פלאפל', 'שיפודי', 'פיצה', 'מאפייה', 'בייקרי', 'מסעדה', 'סופרמרקט', 'בית מרקחת', 'מספרה', 'תספורת', 'Shawarma', 'Falafel', 'Pizza', 'Bakery', 'Restaurant', 'Supermarket', 'Pharmacy'), DO classify it by that business type even if Google Search finds multiple branches or no website.\n" +
     "3. Category rules:\n" +
     "- Restaurants, cafes, bars, pubs, cocktail bars, nightlife, wineries, bakeries, ice cream shops, fast food, food delivery ('שווארמה', 'פלאפל', 'שיפודי', 'פיצה', 'בורגר', 'סושי', 'חומוס', 'קפה', 'מאפייה', 'בייקרי', 'גלידה', 'מסעדה', 'Shipudei', 'Falafel', 'Shawarma', 'Cafe', 'Bar', 'Pub', 'Kokpit 67') -> 'Restaurants'\n" +
     "- Supermarkets, mini-markets, grocery stores, butchers, greengrocers ('Super', 'Shufersal', 'Market', 'AM:PM') -> 'Groceries'\n" +
@@ -1112,15 +1112,22 @@ function getGeminiCategory(merchantName) {
     "- Local daily transit, fuel, parking, tolls, ride-hailing ('Pango', 'Cello', 'Gett', 'Uber', 'Rav-Kav', 'Paz', 'Sonol', 'Delek', 'Dor Alon', 'Highway 6') -> 'Transport'\n" +
     "- ATM / cash withdrawals ('ATM', 'Euronet', 'Cash Withdrawal') -> 'Cash Withdraw'\n" +
     "- 'Ikea', furniture, hardware, home goods -> 'Home Improvement'\n" +
+    "- Hair salons, barbershops, kids/men/women haircuts, grooming, cosmetics, perfumery, skincare, makeup, manicure/pedicure, nail salons, spas ('מספרה', 'מספרת', 'תספורת', 'ברברשופ', 'קטצוץ', 'קוסמטיקה', 'מניקור', 'פדיקור', 'טיפוח', 'ביוטי', 'ספא', 'אפריל', 'Hair Salon', 'Barbershop', 'Barber', 'Haircut', 'Grooming', 'Beauty', 'Cosmetics', 'Nails', 'Spa', 'Sephora', 'MAC') -> 'Beauty'\n" +
+    "- Clothing, fashion, shoes, footwear, sportswear, lingerie, accessories, jewelry ('זארה', 'קסטרו', 'פוקס', 'רנואר', 'גולף', 'דלתא', 'הודיס', 'ביגוד', 'אופנה', 'נעליים', 'הנעלה', 'Zara', 'Castro', 'Fox', 'H&M', 'Nike', 'Adidas', 'Terminal X', 'ASOS') -> 'Clothing'\n" +
+    "- Utilities, electricity, water, municipal tax (arnona), telecom/internet/mobile, insurance, government/municipal fees ('חברת החשמל', 'מי אביבים', 'ארנונה', 'עיריית', 'פרטנר', 'סלקום', 'פלאפון', 'בזק', 'הוט', 'ביטוח', 'Bezeq', 'Partner', 'Cellcom', 'Pelephone', 'HOT', 'Insurance') -> 'Bills'\n" +
+    "- Cinema, movies, concerts, theater, museums, attractions, gaming, music/video streaming, books, toys ('יס פלאנט', 'סינמה סיטי', 'קולנוע', 'הופעות', 'סטימצקי', 'צומת ספרים', 'YouTube', 'Google YouTube', 'Netflix', 'Spotify', 'Steam', 'PlayStation', 'Cinema City', 'Yes Planet') -> 'Entertainment'\n" +
     "- 'Bit', 'Paybox' -> 'Uncategorized' (unless context implies otherwise)\n" +
     "- If the merchant cannot be identified with confidence even after searching and has no clear business-type keyword, return 'Uncategorized'.\n" +
     "- Return ONLY the exact category name (no explanation, no JSON, no punctuation).";
 
   var attempts = [
     { model: "gemini-2.5-flash", useSearch: true },
+    { model: "gemini-2.5-flash-lite", useSearch: true },
     { model: "gemini-2.5-flash", useSearch: false },
     { model: "gemini-2.5-flash-lite", useSearch: false }
   ];
+
+  var trace = [];
 
   for (var a = 0; a < attempts.length; a++) {
     var attempt = attempts[a];
@@ -1149,6 +1156,12 @@ function getGeminiCategory(merchantName) {
 
       if (responseCode !== 200) {
         console.log("⚠️ AI Error (" + attempt.model + (attempt.useSearch ? "+search" : "") + ", HTTP " + responseCode + "): " + responseText);
+        trace.push({
+          model: attempt.model,
+          useSearch: attempt.useSearch,
+          status: responseCode,
+          error: String(responseText || "").slice(0, 200)
+        });
         continue;
       }
 
@@ -1161,15 +1174,49 @@ function getGeminiCategory(merchantName) {
           .join("\n");
         // Only accept answers from CATEGORIES (case/punctuation tolerant)
         var category = normalizeCategory(answer);
-        if (category === "Uncategorized") console.log("⚠️ AI answer not in category list: " + answer);
+        if (category === "Uncategorized") {
+          console.log("⚠️ AI answer not in category list: " + answer);
+          var gm = json.candidates[0].groundingMetadata;
+          var queries = (gm && gm.webSearchQueries) ? gm.webSearchQueries : [];
+          trace.push({
+            model: attempt.model,
+            useSearch: attempt.useSearch,
+            status: 200,
+            searchQueries: queries,
+            rawAnswer: String(answer || "").slice(0, 200)
+          });
+          logAiDiagnostic_(merchantName, trace);
+        }
         return category;
       }
     } catch (e) {
       console.log("❌ Script Error (" + attempt.model + "): " + e.toString());
+      trace.push({
+        model: attempt.model,
+        useSearch: attempt.useSearch,
+        error: e.toString().slice(0, 200)
+      });
     }
   }
 
+  logAiDiagnostic_(merchantName, trace);
   return "Uncategorized";
+}
+
+function logAiDiagnostic_(merchantName, trace) {
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var debugSheet = ss && ss.getSheetByName("Debug");
+    if (!debugSheet) return;
+    debugSheet.appendRow([new Date(), JSON.stringify({
+      aiDebug: true,
+      merchant: merchantName,
+      result: "Uncategorized",
+      attempts: trace
+    })]);
+  } catch (e) {
+    console.log("Debug log error: " + e.toString());
+  }
 }
 
 function listMyModels() {

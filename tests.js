@@ -1039,18 +1039,65 @@ test("normalizeCategory handles markdown bullets and single-line grounded conclu
   eq(normalizeCategory("שווארמה הסולטן: Restaurants"), "Restaurants");
   eq(normalizeCategory("Food"), "Uncategorized");
 });
-test("getGeminiCategory trims quoted API key and falls back to gemini-2.5-flash-lite on 429/503", function () {
+test("getGeminiCategory trims quoted API key and tries flash-lite with search before non-search fallbacks", function () {
   setupEnv({
     geminiReply: "Restaurants",
-    geminiStatuses: [429, 503, 200],
+    geminiStatuses: [429, 503, 500, 200],
     scriptProperties: { GEMINI_API_KEY: '  "MY_TEST_KEY"  ' }
   });
   eq(getGeminiCategory("Unknown Cafe"), "Restaurants");
-  eq(env.geminiCalls.length, 3);
+  eq(env.geminiCalls.length, 4);
   ok(env.geminiCalls[0].url.indexOf("key=MY_TEST_KEY") > -1, "API key should be trimmed and unquoted");
   ok(env.geminiCalls[0].url.indexOf("gemini-2.5-flash:") > -1 && JSON.parse(env.geminiCalls[0].payload).tools !== undefined);
-  ok(env.geminiCalls[1].url.indexOf("gemini-2.5-flash:") > -1 && JSON.parse(env.geminiCalls[1].payload).tools === undefined);
-  ok(env.geminiCalls[2].url.indexOf("gemini-2.5-flash-lite:") > -1 && JSON.parse(env.geminiCalls[2].payload).tools === undefined);
+  ok(env.geminiCalls[1].url.indexOf("gemini-2.5-flash-lite:") > -1 && JSON.parse(env.geminiCalls[1].payload).tools !== undefined);
+  ok(env.geminiCalls[2].url.indexOf("gemini-2.5-flash:") > -1 && JSON.parse(env.geminiCalls[2].payload).tools === undefined);
+  ok(env.geminiCalls[3].url.indexOf("gemini-2.5-flash-lite:") > -1 && JSON.parse(env.geminiCalls[3].payload).tools === undefined);
+});
+test("Isracard 'קטצוץ' SMS parses cleanly, prompt covers Beauty/Barbershop, and fallback caches Beauty", function () {
+  var sms = "שלום,\nבכרטיסך המסתיים ב- 1234, אושרה עסקה ב-29/11 בסך 80.00 ש\"ח בקטצוץ.\n" +
+    "למידע נוסף באפליקציה ובאתר: https://isracard.onelink.me/bajD/example1.\nלשירותך,  ישראכרט";
+  setupEnv({ geminiReply: "Barbershop" });
+  eq(send("Isracard", sms), "Success");
+  eq(lastTx().merchant, "קטצוץ");
+  eq(lastTx().amount, 80);
+  eq(lastTx().category, "Beauty");
+  eq(env.ss.sheets.Categories.rows.slice(1), [["קטצוץ", "Beauty"]]);
+  var prompt = JSON.parse(env.geminiCalls[0].payload).contents[0].parts[0].text;
+  ok(prompt.indexOf("Beauty") > -1 && prompt.indexOf("Barbershop") > -1 && prompt.indexOf("מספרה") > -1, "prompt should include Beauty and barbershop rules");
+
+  setupEnv({ geminiReply: "Uncategorized" });
+  eq(send("Isracard", sms), "Success");
+  eq(lastTx().merchant, "קטצוץ");
+  eq(lastTx().category, "Beauty");
+  eq(env.ss.sheets.Categories.rows.slice(1), [["קטצוץ", "Beauty"]]);
+});
+test("normalizeCategory maps barbershop/personal-care aliases to Beauty and Beauty keywords exclude bookstores", function () {
+  eq(normalizeCategory("Barbershop"), "Beauty");
+  eq(normalizeCategory("Hair Salon"), "Beauty");
+  eq(normalizeCategory("Personal Care"), "Beauty");
+  eq(normalizeCategory("Grooming"), "Beauty");
+  eq(normalizeCategory("Food"), "Uncategorized");
+  eq(inferCategoryFromKeywords("מספרת דוד"), "Beauty");
+  eq(inferCategoryFromKeywords("צומת ספרים"), "Uncategorized");
+});
+test("getGeminiCategory logs aiDebug diagnostics to Debug sheet on Uncategorized without breaking fixMisparsedMerchants", function () {
+  setupEnv({
+    geminiReply: "Personal Hobby",
+    debug: [[hoursAgo(1), JSON.stringify({ merchant: "golda", text: "עסקה בסך 16.00 ₪ בכרטיס Mastercard Corporate Gold ••1234" })]],
+    transactions: [[hoursAgo(1), "SMS", 16, "Uncategorized", "עסקה בסך 16.00 ₪ בכרטיס Mastercard Corporate Gold ••1234"]]
+  });
+  eq(getGeminiCategory("קטצוץ"), "Uncategorized");
+  var debugRows = env.ss.sheets.Debug.rows.slice(1);
+  eq(debugRows.length, 2);
+  var diag = JSON.parse(debugRows[1][1]);
+  eq(diag.aiDebug, true);
+  eq(diag.merchant, "קטצוץ");
+  eq(diag.result, "Uncategorized");
+  eq(diag.attempts.length, 1);
+  eq(diag.attempts[0].rawAnswer, "Personal Hobby");
+
+  fixMisparsedMerchants();
+  eq(txRows()[0][1], "golda");
 });
 
 // =====================================================================

@@ -407,6 +407,23 @@ var CATEGORY_ALIASES = {
   "restaurant": "Restaurants",
   "grocery": "Groceries",
   "bill": "Bills",
+  "utilities": "Bills",
+  "utility": "Bills",
+  "fashion": "Clothing",
+  "apparel": "Clothing",
+  "transportation": "Transport",
+  "travel": "Vacation",
+  "personal care": "Beauty",
+  "beauty & personal care": "Beauty",
+  "beauty and personal care": "Beauty",
+  "grooming": "Beauty",
+  "hair salon": "Beauty",
+  "haircut": "Beauty",
+  "haircuts": "Beauty",
+  "barbershop": "Beauty",
+  "barber": "Beauty",
+  "salon": "Beauty",
+  "cosmetics": "Beauty",
   "cash withdrawal": "Cash Withdraw",
   "cash withdrawals": "Cash Withdraw",
   "atm": "Cash Withdraw"
@@ -495,6 +512,12 @@ var KEYWORD_CATEGORY_RULES = [
     category: "Home Improvement",
     hebrew: ["איקאה", "הום סנטר"],
     english: /\bikea\b|\bhome\s+center\b/i
+  },
+  {
+    category: "Beauty",
+    hebrew: ["מספרה", "מספרת", "ברברשופ", "ברבר שופ", "תספורת", "קוסמטיקה",
+      "מניקור", "פדיקור", "ביוטי", "קטצוץ"],
+    english: /\b(?:barber|barbershop|hair\s*salon|haircut|cosmetics|beauty|manicure|pedicure|nails?\s*salon|sephora|katzuz)\b/i
   }
 ];
 
