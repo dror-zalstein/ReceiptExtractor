@@ -1083,7 +1083,7 @@ test("normalizeCategory handles markdown bullets and single-line grounded conclu
   eq(normalizeCategory("שווארמה הסולטן: Restaurants"), "Restaurants");
   eq(normalizeCategory("Food"), "Uncategorized");
 });
-test("getGeminiCategory trims quoted API key and tries flash-lite with search before non-search fallbacks", function () {
+test("getGeminiCategory trims quoted API key and tries 3.5-flash-lite with search before non-search fallbacks", function () {
   setupEnv({
     geminiReply: "Restaurants",
     geminiStatuses: [429, 503, 500, 200],
@@ -1092,10 +1092,11 @@ test("getGeminiCategory trims quoted API key and tries flash-lite with search be
   eq(getGeminiCategory("Unknown Cafe"), "Restaurants");
   eq(env.geminiCalls.length, 4);
   ok(env.geminiCalls[0].url.indexOf("key=MY_TEST_KEY") > -1, "API key should be trimmed and unquoted");
-  ok(env.geminiCalls[0].url.indexOf("gemini-2.5-flash:") > -1 && JSON.parse(env.geminiCalls[0].payload).tools !== undefined);
-  ok(env.geminiCalls[1].url.indexOf("gemini-2.5-flash-lite:") > -1 && JSON.parse(env.geminiCalls[1].payload).tools !== undefined);
-  ok(env.geminiCalls[2].url.indexOf("gemini-2.5-flash:") > -1 && JSON.parse(env.geminiCalls[2].payload).tools === undefined);
-  ok(env.geminiCalls[3].url.indexOf("gemini-2.5-flash-lite:") > -1 && JSON.parse(env.geminiCalls[3].payload).tools === undefined);
+  var body0 = JSON.parse(env.geminiCalls[0].payload);
+  ok(env.geminiCalls[0].url.indexOf("gemini-3.8-flash:") > -1 && body0.tools !== undefined && body0.generationConfig === undefined);
+  ok(env.geminiCalls[1].url.indexOf("gemini-3.5-flash-lite:") > -1 && JSON.parse(env.geminiCalls[1].payload).tools !== undefined);
+  ok(env.geminiCalls[2].url.indexOf("gemini-3.8-flash:") > -1 && JSON.parse(env.geminiCalls[2].payload).tools === undefined);
+  ok(env.geminiCalls[3].url.indexOf("gemini-3.5-flash-lite:") > -1 && JSON.parse(env.geminiCalls[3].payload).tools === undefined);
 });
 test("Isracard 'קטצוץ' SMS parses cleanly, prompt covers Beauty/Barbershop, and fallback caches Beauty", function () {
   var sms = "שלום,\nבכרטיסך המסתיים ב- 1234, אושרה עסקה ב-29/11 בסך 80.00 ש\"ח בקטצוץ.\n" +

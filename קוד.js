@@ -1118,10 +1118,10 @@ function getGeminiCategory(merchantName) {
     "- Return ONLY the exact category name (no explanation, no JSON, no punctuation).";
 
   var attempts = [
-    { model: "gemini-2.5-flash", useSearch: true },
-    { model: "gemini-2.5-flash-lite", useSearch: true },
-    { model: "gemini-2.5-flash", useSearch: false },
-    { model: "gemini-2.5-flash-lite", useSearch: false }
+    { model: "gemini-3.8-flash", useSearch: true },
+    { model: "gemini-3.5-flash-lite", useSearch: true },
+    { model: "gemini-3.8-flash", useSearch: false },
+    { model: "gemini-3.5-flash-lite", useSearch: false }
   ];
 
   var trace = [];
@@ -1132,8 +1132,7 @@ function getGeminiCategory(merchantName) {
     var payload = {
       "contents": [{
         "parts": [{ "text": promptText }]
-      }],
-      "generationConfig": { "temperature": 0 }
+      }]
     };
     if (attempt.useSearch) {
       payload.tools = [{ "google_search": {} }];

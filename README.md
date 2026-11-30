@@ -2,7 +2,7 @@
 
 An end-to-end automated personal finance pipeline for **Android + Google Sheets + Google Apps Script + Gemini AI + Telegram**.
 
-Whenever you pay with Google Wallet or receive a bank/credit card SMS or app notification (Isracard, Cal, MAX, Cibus/Pluxee, etc.), **MacroDroid** forwards the notification to a **Google Apps Script** Web App. The script filters out promotional spam, parses the merchant and amount, converts foreign currencies to ILS, categorizes the merchant using a local sheet cache or **Gemini 2.5 Flash with Google Search grounding**, deduplicates simultaneous/replayed notifications, logs the transaction to **Google Sheets**, and sends a daily **Telegram** budget report with cumulative and 30-day moving-average spending charts.
+Whenever you pay with Google Wallet or receive a bank/credit card SMS or app notification (Isracard, Cal, MAX, Cibus/Pluxee, etc.), **MacroDroid** forwards the notification to a **Google Apps Script** Web App. The script filters out promotional spam, parses the merchant and amount, converts foreign currencies to ILS, categorizes the merchant using a local sheet cache or **Gemini 3.8 Flash with Google Search grounding**, deduplicates simultaneous/replayed notifications, logs the transaction to **Google Sheets**, and sends a daily **Telegram** budget report with cumulative and 30-day moving-average spending charts.
 
 ---
 
@@ -18,7 +18,7 @@ flowchart TD
     E -->|"Valid Transaction"| F["Parse Merchant & Amount<br/>+ Live FX Conversion to ILS"]
     F --> G{"Match in 'Categories' Cache?"}
     G -->|"Hit"| I["Acquire LockService (30s)"]
-    G -->|"Miss"| H["Gemini 2.5 Flash + Google Search<br/>(getGeminiCategory)"]
+    G -->|"Miss"| H["Gemini 3.8 Flash + Google Search<br/>(getGeminiCategory)"]
     H --> I
     I --> J{"Duplicate Check (Last 15 rows)<br/>Rule A: <60s | Rule B: <12h"}
     J -->|"Duplicate"| Y["Return 'Ignored: Rapid Duplicate / Ghost Replay'"]
@@ -48,7 +48,7 @@ flowchart TD
 
 1. **Google Account** with a Google Sheet for tracking expenses.
 2. **Android Phone** with [**MacroDroid**](https://play.google.com/store/apps/details?id=com.arlosoft.macrodroid) installed.
-3. **Google AI Studio API Key** ([aistudio.google.com](https://aistudio.google.com/)) for Gemini 2.5 Flash + Google Search grounding.
+3. **Google AI Studio API Key** ([aistudio.google.com](https://aistudio.google.com/)) for Gemini 3.8 Flash + Google Search grounding.
 4. **Telegram Account** (to create a bot via `@BotFather` and receive daily reports).
 5. *(Optional, for local development & CLI deploys)* **Node.js** and **`@google/clasp`**.
 
@@ -125,7 +125,7 @@ You do **not** need to create this manually. On the first incoming request, `doG
 1. Go to [Google AI Studio](https://aistudio.google.com/) and sign in.
 2. Click **Get API key → Create API key**.
 3. Copy the key. Keep it secret!
-4. The script uses **`gemini-2.5-flash`** with **Google Search grounding** (`"tools": [{ "google_search": {} }]`) so it actually looks up local/transliterated business names (e.g., `KOKPIT 67` → `קוקפיט 67`, a cocktail bar in Givatayim) instead of guessing literally. If search grounding returns a non-200 error (such as a tool quota error), `getGeminiCategory()` automatically retries without the `google_search` tool.
+4. The script uses **`gemini-3.8-flash`** (with **`gemini-3.5-flash-lite`** fallback) and **Google Search grounding** (`"tools": [{ "google_search": {} }]`) so it actually looks up local/transliterated business names (e.g., `KOKPIT 67` → `קוקפיט 67`, a cocktail bar in Givatayim) instead of guessing literally. If search grounding returns a non-200 error (such as a tool quota error), `getGeminiCategory()` automatically retries without the `google_search` tool.
 
 ---
 
@@ -169,7 +169,7 @@ You can upload the script either via the browser editor or using `clasp`.
 | :--- | :--- | :--- |
 | `TELEGRAM_BOT_TOKEN` | Your bot token from `@BotFather` | `1234567890:AAH...` |
 | `TELEGRAM_CHAT_IDS` | Comma-separated Telegram chat IDs | `111111111,222222222` |
-| `GEMINI_API_KEY` | Your Google AI Studio API key | `AIzaSy...` |
+| `GEMINI_API_KEY` | Your Google AI Studio API key | `AQ....` (or legacy `AIzaSy...`) |
 
 3. Click **Save script properties**.
 
