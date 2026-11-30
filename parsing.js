@@ -558,3 +558,36 @@ function dateToKey(d) {
   var day = d.getDate();
   return y + "-" + (m < 10 ? "0" : "") + m + "-" + (day < 10 ? "0" : "") + day;
 }
+
+/**
+ * Computes the trailing 30-day daily moving average for `refDate`
+ * ([refDate - 29d .. refDate] / 30), for yesterday ([refDate - 30d .. refDate - 1d] / 30),
+ * and their difference (today - yesterday).
+ * `dailyMap` maps "yyyy-MM-dd" (from dateToKey) -> total daily spend.
+ */
+function compute30DayMovingAvg(dailyMap, refDate) {
+  var map = dailyMap || {};
+  var ref = refDate instanceof Date ? refDate : new Date();
+  var y = ref.getFullYear();
+  var m = ref.getMonth();
+  var day = ref.getDate();
+
+  var todaySum = 0;
+  var yesterdaySum = 0;
+
+  for (var k = 0; k < 30; k++) {
+    var dToday = new Date(y, m, day - k);
+    todaySum += Number(map[dateToKey(dToday)]) || 0;
+
+    var dYest = new Date(y, m, day - 1 - k);
+    yesterdaySum += Number(map[dateToKey(dYest)]) || 0;
+  }
+
+  var todayAvg = todaySum / 30;
+  var yesterdayAvg = yesterdaySum / 30;
+  return {
+    today: todayAvg,
+    yesterday: yesterdayAvg,
+    diff: todayAvg - yesterdayAvg
+  };
+}

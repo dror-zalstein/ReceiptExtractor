@@ -801,6 +801,50 @@ test("#12h checkAndNotify includes current-month Vacation and Cash Withdraw from
   ok(text.indexOf("🟢 Cash Withdraw: 600 / 0 (+600)") > -1, "expected Cash Withdraw line in: " + text);
   ok(text.indexOf("Total Spent: 948") > -1, "expected Total Spent 948 in: " + text);
 });
+test("#12i checkAndNotify shows current 30-Day Avg and signed delta vs yesterday", function () {
+  var now = new Date();
+  var day30Ago = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 30, 12, 0, 0);
+  var dayToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, 0);
+
+  setupEnv({
+    transactions: [
+      [day30Ago, "Old Shop", 600, "Groceries", "..."],
+      [dayToday, "New Shop", 900, "Groceries", "..."]
+    ]
+  });
+  checkAndNotify();
+  var textUp = env.telegram[0].payload.text;
+  ok(textUp.indexOf("📈 30-Day Avg: 30 (+10)") > -1, "expected '📈 30-Day Avg: 30 (+10)' in: " + textUp);
+
+  setupEnv({
+    transactions: [
+      [day30Ago, "Old Shop", 600, "Groceries", "..."]
+    ]
+  });
+  checkAndNotify();
+  var textDown = env.telegram[0].payload.text;
+  ok(textDown.indexOf("📈 30-Day Avg: 0 (-20)") > -1, "expected '📈 30-Day Avg: 0 (-20)' in: " + textDown);
+});
+test("#12j checkAndNotify handles zero/fractional-zero 30-Day Avg diff cleanly without -0", function () {
+  var now = new Date();
+  var day30Ago = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 30, 12, 0, 0);
+  var day5Ago = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 5, 12, 0, 0);
+
+  setupEnv({
+    transactions: [
+      [day30Ago, "Coffee", 6, "Restaurants", "..."],
+      [day5Ago, "Supermarket", 300, "Groceries", "..."]
+    ]
+  });
+  checkAndNotify();
+  var textSmallDiff = env.telegram[0].payload.text;
+  ok(textSmallDiff.indexOf("📈 30-Day Avg: 10 (0)") > -1, "expected '📈 30-Day Avg: 10 (0)' in: " + textSmallDiff);
+
+  setupEnv();
+  checkAndNotify();
+  var textEmpty = env.telegram[0].payload.text;
+  ok(textEmpty.indexOf("📈 30-Day Avg: 0 (0)") > -1, "expected '📈 30-Day Avg: 0 (0)' in: " + textEmpty);
+});
 
 // ---------------------------------------------------------------------
 section("13. Bug #13 — lock handling");

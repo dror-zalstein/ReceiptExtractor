@@ -824,6 +824,7 @@ function checkAndNotify() {
   // --- 2. CALCULATE "SINCE YESTERDAY" & MONTHLY CATEGORY SPENDING ---
   // We scan transactions to see what happened in the last 24 hours and collect current-month totals
   var recentSpendMap = {};
+  var dailyMap = {}; // "yyyy-MM-dd" -> total daily spend (used by 30-Day Avg and charts)
   var monthlyCategorySpend = {}; // catLower -> { name, spent }
   var categoryDisplayNames = {}; // catLower -> display name
   var now = new Date();
@@ -850,6 +851,9 @@ function checkAndNotify() {
         if (!categoryDisplayNames[mapKeyLower]) categoryDisplayNames[mapKeyLower] = mapKey;
 
         if (tDate instanceof Date) {
+          var dayKey = dateToKey(tDate);
+          dailyMap[dayKey] = (dailyMap[dayKey] || 0) + tAmount;
+
           // If transaction is newer than 24 hours ago
           if (tDate > oneDayAgo) {
             if (!recentSpendMap[mapKeyLower]) recentSpendMap[mapKeyLower] = 0;
@@ -965,6 +969,12 @@ function checkAndNotify() {
   var totalSpentLine = "💰" + " " + "Total Spent: " + totalSpent.toFixed(0);
   messageLines.push(totalSpentLine);
 
+  var avg30 = compute30DayMovingAvg(dailyMap, now);
+  var avgTodayRounded = Math.round(avg30.today) || 0;
+  var avgDiffRounded = Math.round(avg30.diff) || 0;
+  var avgDiffStr = (avgDiffRounded > 0 ? "+" : "") + avgDiffRounded;
+  messageLines.push("📈 30-Day Avg: " + avgTodayRounded + " (" + avgDiffStr + ")");
+
   if (hasUncategorized) {
     messageLines.unshift("⚠️ <b>ACTION REQUIRED: Uncategorized Items!</b>");
   }
@@ -983,19 +993,6 @@ function checkAndNotify() {
   try {
     var transRows = transSheet.getLastRow();
     if (transRows > 1) {
-      var rawData = transSheet.getRange(2, 1, transRows - 1, 3).getValues();
-      var currentYear = new Date().getFullYear();
-      var dailyMap = {};
-
-      for (var j = 0; j < rawData.length; j++) {
-        var rDate = rawData[j][0];
-        var rAmount = rawData[j][2];
-        if (rDate instanceof Date && rDate.getFullYear() === currentYear) {
-          var key = dateToKey(rDate);
-          dailyMap[key] = (dailyMap[key] || 0) + Number(rAmount);
-        }
-      }
-
       var dataTotal = Charts.newDataTable()
         .addColumn(Charts.ColumnType.STRING, "Date")
         .addColumn(Charts.ColumnType.NUMBER, "Total");
@@ -1004,8 +1001,8 @@ function checkAndNotify() {
         .addColumn(Charts.ColumnType.STRING, "Date")
         .addColumn(Charts.ColumnType.NUMBER, "30-Day Avg");
 
-      // Build an array of daily amounts from Jan 1 to today
-      var today = new Date();
+      // Build an array of daily amounts from Jan 1 to today using dailyMap from Section 2
+      var today = now;
       var iteratorDate = new Date(currentYear, 0, 1);
       var dailyAmounts = []; // parallel array of spending per day
       var dayKeys = [];      // parallel array of "dd/MM" labels
