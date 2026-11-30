@@ -2,7 +2,7 @@
 
 An end-to-end automated personal finance pipeline for **Android + Google Sheets + Google Apps Script + Gemini AI + Telegram**.
 
-Whenever you pay with Google Wallet or receive a bank/credit card SMS or app notification (Isracard, Cal, MAX, Cibus/Pluxee, etc.), **MacroDroid** forwards the notification to a **Google Apps Script** Web App. The script filters out promotional spam, parses the merchant and amount, converts foreign currencies to ILS, categorizes the merchant using a local sheet cache or **Gemini 3.8 Flash with Google Search grounding**, deduplicates simultaneous/replayed notifications, logs the transaction to **Google Sheets**, and sends a daily **Telegram** budget report with cumulative and 30-day moving-average spending charts.
+Whenever you pay with Google Wallet or receive a bank/credit card SMS or app notification (Isracard, Cal, MAX, Cibus/Pluxee, etc.), **MacroDroid** forwards the notification to a **Google Apps Script** Web App. The script filters out promotional spam, parses the merchant and amount, converts foreign currencies to ILS, categorizes the merchant using a local sheet cache, **Gemini 3.8 Flash** (with `gemini-3.5-flash-lite` and local keyword fallbacks), deduplicates simultaneous/replayed notifications, logs the transaction to **Google Sheets**, and sends a daily **Telegram** budget report with cumulative and 30-day moving-average spending charts.
 
 ---
 
@@ -18,7 +18,7 @@ flowchart TD
     E -->|"Valid Transaction"| F["Parse Merchant & Amount<br/>+ Live FX Conversion to ILS"]
     F --> G{"Match in 'Categories' Cache?"}
     G -->|"Hit"| I["Acquire LockService (30s)"]
-    G -->|"Miss"| H["Gemini 3.8 Flash + Google Search<br/>(getGeminiCategory)"]
+    G -->|"Miss"| H["Gemini 3.8 Flash + 3.5 Flash-Lite<br/>(getGeminiCategory)"]
     H --> I
     I --> J{"Duplicate Check (Last 15 rows)<br/>Rule A: <60s | Rule B: <12h"}
     J -->|"Duplicate"| Y["Return 'Ignored: Rapid Duplicate / Ghost Replay'"]
@@ -48,7 +48,7 @@ flowchart TD
 
 1. **Google Account** with a Google Sheet for tracking expenses.
 2. **Android Phone** with [**MacroDroid**](https://play.google.com/store/apps/details?id=com.arlosoft.macrodroid) installed.
-3. **Google AI Studio API Key** ([aistudio.google.com](https://aistudio.google.com/)) for Gemini 3.8 Flash + Google Search grounding.
+3. **Google AI Studio API Key** ([aistudio.google.com](https://aistudio.google.com/)) for Free-Tier Gemini 3.8 Flash / 3.5 Flash-Lite.
 4. **Telegram Account** (to create a bot via `@BotFather` and receive daily reports).
 5. *(Optional, for local development & CLI deploys)* **Node.js** and **`@google/clasp`**.
 
@@ -125,7 +125,7 @@ You do **not** need to create this manually. On the first incoming request, `doG
 1. Go to [Google AI Studio](https://aistudio.google.com/) and sign in.
 2. Click **Get API key → Create API key**.
 3. Copy the key. Keep it secret!
-4. The script uses **`gemini-3.8-flash`** (with **`gemini-3.5-flash-lite`** fallback) and **Google Search grounding** (`"tools": [{ "google_search": {} }]`) so it actually looks up local/transliterated business names (e.g., `KOKPIT 67` → `קוקפיט 67`, a cocktail bar in Givatayim) instead of guessing literally. If search grounding returns a non-200 error (such as a tool quota error), `getGeminiCategory()` automatically retries without the `google_search` tool.
+4. The script runs 100% on the **Free Tier** using **`gemini-3.8-flash`** (with automatic fallback to **`gemini-3.5-flash-lite`** and the local keyword classifier `inferCategoryFromKeywords()`) without requiring paid `google_search` grounding, avoiding `429` tool-quota errors.
 
 ---
 
@@ -327,8 +327,8 @@ You can also run `runUnitTests()` directly inside the Apps Script editor for a q
 
 - **Root Cause:** Without web search, LLMs guess from the literal English word (*"Cockpit"* → aviation → `Transport`) instead of recognizing transliterated Israeli businesses (`KOKPIT 67` = *קוקפיט 67*, a cocktail bar/pub in Givatayim). Worse, the wrong category gets saved to the `Categories` cache tab, so every future visit repeats the mistake!
 - **How It Was Fixed:**
-  - `getGeminiCategory()` now enables **Google Search grounding** (`tools: [{ google_search: {} }]`) and explicitly instructs the model to search both the original name and Hebrew transliteration and never guess from literal word meanings.
-  - `normalizeCategory()` handles search citation markers (`Restaurants [1]`), singular forms (`Restaurant`), and multi-line responses.
+  - `getGeminiCategory()` now uses **`gemini-3.8-flash`** (with `gemini-3.5-flash-lite` and local keyword fallbacks) without requiring paid `google_search` grounding (so Free-Tier keys never hit `429` tool-quota errors), and explicitly instructs the model on Israeli transliteration rules (e.g., `KOKPIT 67` → `קוקפיט 67`) and all 11 categories (`Beauty`, `Vacation`, etc.).
+  - `normalizeCategory()` handles search/markdown formatting, category aliases (`Barbershop` → `Beauty`), singular forms (`Restaurant`), and multi-line responses.
 - **What You Must Do When Fixing a Misclassification:** Fix the category in **both** the `Transactions` tab **and** the `Categories` cache tab (or delete the row in `Categories`).
 
 </details>

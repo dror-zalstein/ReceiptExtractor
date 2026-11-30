@@ -1099,8 +1099,8 @@ function getGeminiCategory(merchantName) {
     "Classify this credit card merchant (primarily in Israel unless indicated otherwise): '" + merchantName + "'\n" +
     "Into ONE of these categories: [" + myCategories + ", Uncategorized].\n" +
     "Instructions:\n" +
-    "1. Use Google Search to look up the merchant name (search both the exact name and its Hebrew transliteration / Israeli business name, e.g. 'KOKPIT 67' -> 'קוקפיט 67') to verify what type of business it actually is.\n" +
-    "2. Do NOT misclassify figurative or brand-style names literally (for example, 'KOKPIT 67' is a cocktail bar/pub in Givatayim, NOT aviation/Transport). However, when the merchant name explicitly contains an unmistakable business-type word (such as 'שווארמה', 'פלאפל', 'שיפודי', 'פיצה', 'מאפייה', 'בייקרי', 'מסעדה', 'סופרמרקט', 'בית מרקחת', 'מספרה', 'תספורת', 'Shawarma', 'Falafel', 'Pizza', 'Bakery', 'Restaurant', 'Supermarket', 'Pharmacy'), DO classify it by that business type even if Google Search finds multiple branches or no website.\n" +
+    "1. Identify Israeli and international merchants by both their exact name and Hebrew/English transliteration (e.g. 'KOKPIT 67' -> 'קוקפיט 67', a cocktail bar in Givatayim; 'HOLIDAYS LINES' -> 'קווי חופשה').\n" +
+    "2. Do NOT misclassify figurative or brand-style names literally (for example, 'KOKPIT 67' is a cocktail bar/pub in Givatayim, NOT aviation/Transport). However, when the merchant name explicitly contains an unmistakable business-type word (such as 'שווארמה', 'פלאפל', 'שיפודי', 'פיצה', 'מאפייה', 'בייקרי', 'מסעדה', 'סופרמרקט', 'בית מרקחת', 'מספרה', 'תספורת', 'Shawarma', 'Falafel', 'Pizza', 'Bakery', 'Restaurant', 'Supermarket', 'Pharmacy'), DO classify it by that business type even without extra context.\n" +
     "3. Category rules:\n" +
     "- Restaurants, cafes, bars, pubs, cocktail bars, nightlife, wineries, bakeries, ice cream shops, fast food, food delivery ('שווארמה', 'פלאפל', 'שיפודי', 'פיצה', 'בורגר', 'סושי', 'חומוס', 'קפה', 'מאפייה', 'בייקרי', 'גלידה', 'מסעדה', 'Shipudei', 'Falafel', 'Shawarma', 'Cafe', 'Bar', 'Pub', 'Kokpit 67') -> 'Restaurants'\n" +
     "- Supermarkets, mini-markets, grocery stores, butchers, greengrocers ('Super', 'Shufersal', 'Market', 'AM:PM') -> 'Groceries'\n" +
@@ -1114,12 +1114,10 @@ function getGeminiCategory(merchantName) {
     "- Utilities, electricity, water, municipal tax (arnona), telecom/internet/mobile, insurance, government/municipal fees ('חברת החשמל', 'מי אביבים', 'ארנונה', 'עיריית', 'פרטנר', 'סלקום', 'פלאפון', 'בזק', 'הוט', 'ביטוח', 'Bezeq', 'Partner', 'Cellcom', 'Pelephone', 'HOT', 'Insurance') -> 'Bills'\n" +
     "- Cinema, movies, concerts, theater, museums, attractions, gaming, music/video streaming, books, toys ('יס פלאנט', 'סינמה סיטי', 'קולנוע', 'הופעות', 'סטימצקי', 'צומת ספרים', 'YouTube', 'Google YouTube', 'Netflix', 'Spotify', 'Steam', 'PlayStation', 'Cinema City', 'Yes Planet') -> 'Entertainment'\n" +
     "- 'Bit', 'Paybox' -> 'Uncategorized' (unless context implies otherwise)\n" +
-    "- If the merchant cannot be identified with confidence even after searching and has no clear business-type keyword, return 'Uncategorized'.\n" +
+    "- If the merchant cannot be identified with confidence and has no clear business-type keyword, return 'Uncategorized'.\n" +
     "- Return ONLY the exact category name (no explanation, no JSON, no punctuation).";
 
   var attempts = [
-    { model: "gemini-3.8-flash", useSearch: true },
-    { model: "gemini-3.5-flash-lite", useSearch: true },
     { model: "gemini-3.8-flash", useSearch: false },
     { model: "gemini-3.5-flash-lite", useSearch: false }
   ];

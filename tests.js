@@ -667,12 +667,15 @@ test("#10d doGet does not cache an off-list AI answer", function () {
   eq(lastTx().category, "Uncategorized");
   eq(cachedMerchants().length, 0, "cache rows");
 });
-test("#10e getGeminiCategory enables Google Search grounding tool for merchant lookup (e.g. KOKPIT 67)", function () {
+test("#10e getGeminiCategory runs on Free-Tier gemini-3.8-flash without paid google_search tool and covers transliteration (KOKPIT 67)", function () {
   setupEnv({ geminiReply: "Restaurants" });
   eq(getGeminiCategory("KOKPIT 67"), "Restaurants");
   eq(env.geminiCalls.length, 1, "Gemini calls");
+  ok(env.geminiCalls[0].url.indexOf("gemini-3.8-flash:") > -1, "should target gemini-3.8-flash");
   var body = JSON.parse(env.geminiCalls[0].payload);
-  ok(body.tools && body.tools[0] && body.tools[0].google_search !== undefined, "google_search tool should be enabled in payload");
+  eq(body.tools, undefined, "google_search tool should be omitted on Free Tier");
+  var prompt = body.contents[0].parts[0].text;
+  ok(prompt.indexOf("KOKPIT 67") > -1 && prompt.indexOf("קוקפיט 67") > -1, "prompt should include transliteration example");
 });
 test("#10f normalizeCategory handles singular 'Restaurant', citations 'Restaurants [1]', and multi-line search answers", function () {
   eq(normalizeCategory("Restaurant"), "Restaurants");
@@ -1083,20 +1086,19 @@ test("normalizeCategory handles markdown bullets and single-line grounded conclu
   eq(normalizeCategory("שווארמה הסולטן: Restaurants"), "Restaurants");
   eq(normalizeCategory("Food"), "Uncategorized");
 });
-test("getGeminiCategory trims quoted API key and tries 3.5-flash-lite with search before non-search fallbacks", function () {
+test("getGeminiCategory trims quoted API key and falls back from gemini-3.8-flash to gemini-3.5-flash-lite on 503", function () {
   setupEnv({
     geminiReply: "Restaurants",
-    geminiStatuses: [429, 503, 500, 200],
+    geminiStatuses: [503, 200],
     scriptProperties: { GEMINI_API_KEY: '  "MY_TEST_KEY"  ' }
   });
   eq(getGeminiCategory("Unknown Cafe"), "Restaurants");
-  eq(env.geminiCalls.length, 4);
+  eq(env.geminiCalls.length, 2);
   ok(env.geminiCalls[0].url.indexOf("key=MY_TEST_KEY") > -1, "API key should be trimmed and unquoted");
   var body0 = JSON.parse(env.geminiCalls[0].payload);
-  ok(env.geminiCalls[0].url.indexOf("gemini-3.8-flash:") > -1 && body0.tools !== undefined && body0.generationConfig === undefined);
-  ok(env.geminiCalls[1].url.indexOf("gemini-3.5-flash-lite:") > -1 && JSON.parse(env.geminiCalls[1].payload).tools !== undefined);
-  ok(env.geminiCalls[2].url.indexOf("gemini-3.8-flash:") > -1 && JSON.parse(env.geminiCalls[2].payload).tools === undefined);
-  ok(env.geminiCalls[3].url.indexOf("gemini-3.5-flash-lite:") > -1 && JSON.parse(env.geminiCalls[3].payload).tools === undefined);
+  var body1 = JSON.parse(env.geminiCalls[1].payload);
+  ok(env.geminiCalls[0].url.indexOf("gemini-3.8-flash:") > -1 && body0.tools === undefined && body0.generationConfig === undefined);
+  ok(env.geminiCalls[1].url.indexOf("gemini-3.5-flash-lite:") > -1 && body1.tools === undefined && body1.generationConfig === undefined);
 });
 test("Isracard 'קטצוץ' SMS parses cleanly, prompt covers Beauty/Barbershop, and fallback caches Beauty", function () {
   var sms = "שלום,\nבכרטיסך המסתיים ב- 1234, אושרה עסקה ב-29/11 בסך 80.00 ש\"ח בקטצוץ.\n" +
