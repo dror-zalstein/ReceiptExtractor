@@ -314,6 +314,20 @@ test("MacroDroid temporary receipt notification should be rejected", function ()
   setupEnv();
   eq(send("Preparing your receipt...", "Processing"), "Ignored: Temporary");
 });
+test("Isracard monthly billing summary SMS should be rejected and not logged as a transaction", function () {
+  setupEnv();
+  var sms = "היי, הסכום החודשי לחיוב ב- 02/12, בכרטיס שלך המסתיים ב- 1234, הוא  4321.50 ש\"ח.\n" +
+    "פירוט החיובים ופרטים נוספים ממתינים לך באתר או באפליקציה:  https://isracard.onelink.me/bajD/example1/?link=TransactionsDetails\n" +
+    "שמחים לעזור,  ישראכרט";
+  eq(send("Isracard", sms), "Ignored: Monthly Summary");
+  eq(txRows().length, 0, "monthly summary must not write a transaction row");
+});
+test("Other issuer monthly billing summary phrasings should be rejected", function () {
+  setupEnv();
+  eq(send("Cal", "סכום החיוב החודשי בכרטיסך 1234 הוא 3,500 ש\"ח"), "Ignored: Monthly Summary");
+  eq(send("MAX", "החיוב החודשי שלך יירד מחשבונך בסך 2,100 ₪"), "Ignored: Monthly Summary");
+  eq(txRows().length, 0, "no rows should be written");
+});
 
 // ---------------------------------------------------------------------
 section("2. Merchant Name Parsing (regression)");
@@ -611,6 +625,19 @@ test("#8e fixAdTransactions removes FlyCard 10,000 ILS promo row containing 'ב�
     transactions: [
       [hoursAgo(48), "Shufersal", 250, "Groceries", "בכרטיסך אושרה עסקה בסך 250 ש\"ח בשופרסל"],
       [hoursAgo(2), "Amex", 10000, "Uncategorized", "רק בכרטיסי אמריקן אקספרס. כפוף לרכישות בסך 10,000 ₪. להסרה מרשימת התפוצה ב SMS יש לשלוח הסר"]
+    ]
+  });
+  fixAdTransactions();
+  eq(txRows().map(function (r) { return r[1]; }), ["Shufersal"], "remaining merchants");
+});
+test("#8f fixAdTransactions removes existing monthly billing summary rows while keeping real transactions", function () {
+  var monthlySms = "היי, הסכום החודשי לחיוב ב- 02/12, בכרטיס שלך המסתיים ב- 1234, הוא  4321.50 ש\"ח.\n" +
+    "פירוט החיובים ופרטים נוספים ממתינים לך באתר או באפליקציה:  https://isracard.onelink.me/bajD/example1/?link=TransactionsDetails\n" +
+    "שמחים לעזור,  ישראכרט";
+  setupEnv({
+    transactions: [
+      [hoursAgo(48), "Shufersal", 250, "Groceries", "בכרטיסך אושרה עסקה בסך 250 ש\"ח בשופרסל"],
+      [hoursAgo(2), "Isracard", 4321.50, "Uncategorized", monthlySms]
     ]
   });
   fixAdTransactions();

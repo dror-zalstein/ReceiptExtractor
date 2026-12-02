@@ -36,6 +36,19 @@ var HARD_AD_PATTERNS = [
   /למצטרפים\s+חדשים/
 ];
 
+// Credit card monthly billing-cycle summaries (not individual transactions — hard block)
+var MONTHLY_SUMMARY_PATTERNS = [
+  /ה?סכום\s+החודשי\s+לחיוב/,
+  /סכום\s+החיוב\s+החודשי/,
+  /החיוב\s+החודשי\s+(?:שלך|בכרטיס|הקרוב|לכרטיס)/,
+  /חיובך\s+החודשי/,
+  /פירוט\s+החיובים/,
+  /סיכום\s+(?:ה?חיובים|חודשי\s+לכרטיס)/,
+  /מועד\s+החיוב\s+הקרוב/,
+  /(?:צפוי\s+לרדת|יירד|ירד)\s+מחשבונך/,
+  /\b(?:monthly\s+(?:billing\s+)?statement|total\s+monthly\s+(?:bill|charge))\b/i
+];
+
 // Safety check: an ad keyword is ignored if the text also looks like a real receipt/transaction.
 // Must contain an actual charge/approval verb (never bare "בכרטיס", which matches promo "בכרטיסי").
 var TX_SAFETY_WORDS = [
@@ -87,6 +100,13 @@ function findAdReason(rawText, isSMS) {
   for (var h = 0; h < HARD_AD_PATTERNS.length; h++) {
     if (HARD_AD_PATTERNS[h].test(text)) {
       return { response: "Ignored: Ad", detail: "Hard ad pattern matched: " + HARD_AD_PATTERNS[h].source };
+    }
+  }
+
+  // Layer 0b: Credit card monthly billing summary notifications (not real transactions)
+  for (var ms = 0; ms < MONTHLY_SUMMARY_PATTERNS.length; ms++) {
+    if (MONTHLY_SUMMARY_PATTERNS[ms].test(text)) {
+      return { response: "Ignored: Monthly Summary", detail: "Monthly billing summary matched: " + MONTHLY_SUMMARY_PATTERNS[ms].source };
     }
   }
 
