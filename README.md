@@ -37,7 +37,7 @@ flowchart TD
 | [`קוד.js`](קוד.js) | Apps Script entry points (`doGet`, `onOpen`, `checkAndNotify`), `LockService` deduplication, Gemini API call, currency conversion, and `Wallet Tools` repair utilities. *(Named in Hebrew to match the bound Apps Script project file.)* |
 | [`parsing.js`](parsing.js) | Pure parsing and validation helpers (`findAdReason`, `parseMerchant`, `extractAmount`, `parseLocaleNumber`, `isMerchantMatch`, `normalizeCategory`, `CATEGORIES`). Contains zero Apps Script calls so it runs identically in Node and Apps Script. |
 | [`appsscript.json`](appsscript.json) | Apps Script manifest (`Asia/Jerusalem` timezone, V8 runtime, Web App `USER_DEPLOYING` + `ANYONE_ANONYMOUS`). |
-| [`tests.js`](tests.js) | Local Node.js test suite (91 tests) that loads `parsing.js` and `קוד.js` into a mocked Apps Script `vm` context. Excluded from `clasp push` via `.claspignore`. |
+| [`tests.js`](tests.js) | Local Node.js test suite (93 tests) that loads `parsing.js` and `קוד.js` into a mocked Apps Script `vm` context. Excluded from `clasp push` via `.claspignore`. |
 | [`.clasp.json.example`](.clasp.json.example) | Template for binding [`clasp`](https://github.com/google/clasp) to your own Apps Script project. Real `.clasp.json` is gitignored. |
 | [`.claspignore`](.claspignore) | Ensures only `appsscript.json`, `parsing.js`, and `קוד.js` are pushed to Apps Script. |
 | [`CONTEXT.md`](CONTEXT.md) | Architectural invariants and "do not touch" safeguards for contributors. |
@@ -99,6 +99,7 @@ Row 1 headers (**Columns A–B**):
 - Any category with current-month (or last-24h) transactions in `Transactions` (such as `Vacation` or `Cash Withdraw`) is automatically included in the report and `Total Spent`, even if it has not yet been added as a row on `Dashboard`.
 - If there are any `"Uncategorized"` or blank-category transactions in the current month (or last 24 hours) — scanned directly from `Transactions`, even if `Dashboard` does not include an `Uncategorized` row — the report automatically includes a `⚠️ Uncategorized` summary line (with item count and 24h delta) and prepends `⚠️ ACTION REQUIRED: Uncategorized Items!`.
 - Beneath `💰 Total Spent`, the report includes `📈 30-Day Avg: <value> (<delta>)` showing the current trailing 30-day daily average and its rounded change compared to yesterday's 30-day average.
+- Transactions made after the previous month's final daily report automatically carry over into the new month's Telegram report totals (tracked via `REPORT_*` Script Properties) so the 1st-of-month total and `(+delta)` always reconcile.
 
 ### 4. `Debug` tab (Auto-created)
 You do **not** need to create this manually. On the first incoming request, `doGet()` creates a `Debug` tab (`Date`, `Parameters`) and logs every raw webhook payload **before** any spam/amount/duplicate filters run.
@@ -280,7 +281,7 @@ All pure parsing logic is shared between Google Apps Script and Node.js.
 node tests.js
 ```
 
-`tests.js` loads `parsing.js` and `קוד.js` into Node's `vm` with mocked Apps Script services (`SpreadsheetApp`, `LockService`, `PropertiesService`, `UrlFetchApp`, `Charts`, `ContentService`, `Utilities`) and executes **91 unit and regression tests** covering:
+`tests.js` loads `parsing.js` and `קוד.js` into Node's `vm` with mocked Apps Script services (`SpreadsheetApp`, `LockService`, `PropertiesService`, `UrlFetchApp`, `Charts`, `ContentService`, `Utilities`) and executes **93 unit and regression tests** covering:
 - Ad/promo filtering and safety words
 - Israeli card SMS formats (Isracard, Cal, MAX, Cibus, Google Wallet)
 - Locale number parsing, Unicode direction marks, and currency conversion

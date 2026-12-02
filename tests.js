@@ -144,7 +144,8 @@ function setupEnv(opts) {
     geminiCalls: [],
     telegram: [],
     fetches: [],
-    alerts: []
+    alerts: [],
+    scriptProperties: null
   };
 
   globalThis.SpreadsheetApp = {
@@ -172,11 +173,13 @@ function setupEnv(opts) {
     TELEGRAM_CHAT_IDS: "111111111,222222222",
     GEMINI_API_KEY: "TEST_GEMINI_KEY"
   }, opts.scriptProperties || {});
+  env.scriptProperties = scriptProps;
 
   globalThis.PropertiesService = {
     getScriptProperties: function () {
       return {
-        getProperty: function (key) { return scriptProps[key] || null; }
+        getProperty: function (key) { return scriptProps[key] || null; },
+        setProperty: function (key, val) { scriptProps[key] = String(val); }
       };
     }
   };
@@ -847,6 +850,88 @@ test("#12j checkAndNotify handles zero/fractional-zero 30-Day Avg diff cleanly w
   checkAndNotify();
   var textEmpty = env.telegram[0].payload.text;
   ok(textEmpty.indexOf("📈 30-Day Avg: 0 (0)") > -1, "expected '📈 30-Day Avg: 0 (0)' in: " + textEmpty);
+});
+test("#12k checkAndNotify carries over previous-month post-report transactions into new month totals across Dec 1 and Dec 2", function () {
+  var nov30Early = new Date(2026, 10, 30, 14, 0, 0);
+  var nov30Report = new Date(2026, 10, 30, 20, 30, 0);
+  var nov30Late = new Date(2026, 10, 30, 22, 15, 0);
+  var dec1Spend = new Date(2026, 11, 1, 13, 0, 0);
+  var dec1Report = new Date(2026, 11, 1, 20, 30, 0);
+  var dec1Rerun = new Date(2026, 11, 1, 21, 45, 0);
+  var dec2Spend = new Date(2026, 11, 2, 12, 0, 0);
+  var dec2Report = new Date(2026, 11, 2, 20, 30, 0);
+
+  setupEnv({
+    dashboard: [
+      ["", "", "", "", "Category", "Budget", "Spent"],
+      ["", "", "", "", "Restaurants", 1000, 300]
+    ],
+    transactions: [
+      [nov30Early, "Cafe A", 300, "Restaurants", "..."]
+    ]
+  });
+
+  // 1. Final report of November on Nov 30 at 20:30
+  checkAndNotify(nov30Report);
+
+  // 2. Late Nov 30 purchase (110) after final report + Dec 1 purchases (578); Dashboard Col G only sums calendar Dec (578)
+  env.ss.sheets.Transactions.rows.push([nov30Late, "Late Burger", 110, "Restaurants", "..."]);
+  env.ss.sheets.Transactions.rows.push([dec1Spend, "Lunch Place", 578, "Restaurants", "..."]);
+  env.ss.sheets.Dashboard.rows[1][6] = 578;
+
+  env.telegram = [];
+  checkAndNotify(dec1Report);
+  var textDec1 = env.telegram[0].payload.text;
+  ok(textDec1.indexOf("🟢 Restaurants: 688 / 1000 (+688)") > -1, "Dec 1 should include 110 carryover in total & delta: " + textDec1);
+  ok(textDec1.indexOf("Total Spent: 688") > -1, "Total Spent should be 688 on Dec 1: " + textDec1);
+
+  // 3. Re-running later on Dec 1 preserves the same totals and (+688) daily delta
+  env.telegram = [];
+  checkAndNotify(dec1Rerun);
+  var textDec1Rerun = env.telegram[0].payload.text;
+  ok(textDec1Rerun.indexOf("🟢 Restaurants: 688 / 1000 (+688)") > -1, "Dec 1 re-run should keep 688 (+688): " + textDec1Rerun);
+
+  // 4. Dec 2: carryover (110) remains part of December's cumulative spend while delta is only +50
+  env.ss.sheets.Transactions.rows.push([dec2Spend, "Dinner Place", 50, "Restaurants", "..."]);
+  env.ss.sheets.Dashboard.rows[1][6] = 628; // 578 + 50 calendar Dec
+  env.telegram = [];
+  checkAndNotify(dec2Report);
+  var textDec2 = env.telegram[0].payload.text;
+  ok(textDec2.indexOf("🟢 Restaurants: 738 / 1000 (+50)") > -1, "Dec 2 should keep 110 carryover in total (738) with +50 delta: " + textDec2);
+  ok(textDec2.indexOf("Total Spent: 738") > -1, "Total Spent should be 738 on Dec 2: " + textDec2);
+});
+test("#12l checkAndNotify falls back to 24h carryover on 1st-of-month without prior state and resets cleanly on Jan 1", function () {
+  var nov30Late = new Date(2026, 10, 30, 22, 15, 0);
+  var dec1Spend = new Date(2026, 11, 1, 13, 0, 0);
+  var dec1Report = new Date(2026, 11, 1, 20, 30, 0);
+  var dec31Report = new Date(2026, 11, 31, 20, 30, 0);
+  var jan1Report = new Date(2027, 0, 1, 20, 30, 0);
+
+  setupEnv({
+    dashboard: [
+      ["", "", "", "", "Category", "Budget", "Spent"],
+      ["", "", "", "", "Restaurants", 1000, 578]
+    ],
+    transactions: [
+      [nov30Late, "Late Burger", 110, "Restaurants", "..."],
+      [dec1Spend, "Lunch Place", 578, "Restaurants", "..."]
+    ]
+  });
+
+  // First run after deploy on Dec 1 (no REPORT_LAST_TIME stored yet)
+  checkAndNotify(dec1Report);
+  var textDec1 = env.telegram[0].payload.text;
+  ok(textDec1.indexOf("🟢 Restaurants: 688 / 1000 (+688)") > -1, "1st-of-month fallback should include 110 within 24h: " + textDec1);
+
+  // Month rollover to Jan 1 resets cleanly and does not leak Nov 30
+  env.telegram = [];
+  checkAndNotify(dec31Report);
+  env.ss.sheets.Dashboard.rows[1][6] = 0;
+  env.telegram = [];
+  checkAndNotify(jan1Report);
+  var textJan1 = env.telegram[0].payload.text;
+  ok(textJan1.indexOf("🟢 Restaurants: 0 / 1000") > -1, "Jan 1 should reset cleanly without Nov carryover: " + textJan1);
+  ok(textJan1.indexOf("Total Spent: 0") > -1, "Jan 1 Total Spent should be 0: " + textJan1);
 });
 
 // ---------------------------------------------------------------------

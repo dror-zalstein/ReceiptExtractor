@@ -591,3 +591,75 @@ function compute30DayMovingAvg(dailyMap, refDate) {
     diff: todayAvg - yesterdayAvg
   };
 }
+
+/**
+ * Determines the current reporting month's start boundary (`periodStart`) and the
+ * "since yesterday's report" delta cutoff (`recentCutoff`), using persisted report
+ * timestamps so transactions made after the previous month's final report carry over
+ * cleanly into the new month's totals (and stay included all month long).
+ */
+function resolveReportWindow(now, storedState) {
+  var ref = now instanceof Date ? now : new Date();
+  var state = storedState || {};
+  var y = ref.getFullYear();
+  var m = ref.getMonth();
+  var monthKey = y + "-" + (m + 1 < 10 ? "0" : "") + (m + 1);
+  var calendarMonthStart = new Date(y, m, 1, 0, 0, 0, 0);
+  var oneDayAgo = new Date(ref.getTime() - 24 * 60 * 60 * 1000);
+  var todayKey = dateToKey(ref);
+
+  function parseIsoDate(iso) {
+    if (!iso) return null;
+    var d = new Date(iso);
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  var lastReportDate = parseIsoDate(state.lastReportIso);
+  var prevDayReportDate = parseIsoDate(state.prevDayReportIso);
+  var storedMonthStart = parseIsoDate(state.monthPeriodStartIso);
+
+  // 1. Resolve reporting period start (exclusive lower bound for carryover before calendarMonthStart)
+  var periodStart;
+  var sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+  if (state.monthPeriodKey === monthKey && storedMonthStart && storedMonthStart <= calendarMonthStart) {
+    periodStart = storedMonthStart;
+  } else if (lastReportDate && lastReportDate < calendarMonthStart &&
+      (calendarMonthStart.getTime() - lastReportDate.getTime()) <= sevenDaysMs) {
+    periodStart = lastReportDate;
+  } else if (ref.getDate() === 1) {
+    // First day of month with no prior-month timestamp saved yet (e.g. first run after deploy)
+    periodStart = oneDayAgo < calendarMonthStart ? oneDayAgo : calendarMonthStart;
+  } else {
+    periodStart = calendarMonthStart;
+  }
+
+  // 2. Resolve "since yesterday's report" cutoff for (+delta)
+  var fortyEightHoursMs = 48 * 60 * 60 * 1000;
+  var nextPrevDayReportIso = state.prevDayReportIso || "";
+  var recentCutoff;
+  if (lastReportDate && dateToKey(lastReportDate) < todayKey) {
+    nextPrevDayReportIso = lastReportDate.toISOString();
+    recentCutoff = (ref.getTime() - lastReportDate.getTime() <= fortyEightHoursMs) ? lastReportDate : oneDayAgo;
+  } else if (prevDayReportDate && dateToKey(prevDayReportDate) < todayKey &&
+      (ref.getTime() - prevDayReportDate.getTime() <= fortyEightHoursMs)) {
+    recentCutoff = prevDayReportDate;
+  } else {
+    recentCutoff = oneDayAgo;
+  }
+
+  // Never include transactions older than periodStart in (+delta)
+  if (recentCutoff < periodStart) recentCutoff = periodStart;
+
+  return {
+    monthKey: monthKey,
+    calendarMonthStart: calendarMonthStart,
+    periodStart: periodStart,
+    recentCutoff: recentCutoff,
+    nextState: {
+      lastReportIso: ref.toISOString(),
+      prevDayReportIso: nextPrevDayReportIso,
+      monthPeriodKey: monthKey,
+      monthPeriodStartIso: periodStart.toISOString()
+    }
+  };
+}

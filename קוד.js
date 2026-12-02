@@ -800,7 +800,7 @@ function fixUnconvertedForeignTransactions() {
   }
 }
 
-function checkAndNotify() {
+function checkAndNotify(nowOverride) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var dashSheet = ss.getSheetByName("Dashboard");
   var transSheet = ss.getSheetByName("Transactions");
@@ -822,16 +822,27 @@ function checkAndNotify() {
   }
 
   // --- 2. CALCULATE "SINCE YESTERDAY" & MONTHLY CATEGORY SPENDING ---
-  // We scan transactions to see what happened in the last 24 hours and collect current-month totals
+  // We scan transactions since yesterday's report cutoff and collect current reporting period totals
+  // (current calendar month + any post-final-report carryover from the previous month).
   var recentSpendMap = {};
   var dailyMap = {}; // "yyyy-MM-dd" -> total daily spend (used by 30-Day Avg and charts)
   var monthlyCategorySpend = {}; // catLower -> { name, spent }
+  var carryoverCategorySpend = {}; // catLower -> spend after prev month's final report & before calendarMonthStart
   var categoryDisplayNames = {}; // catLower -> display name
-  var now = new Date();
+  var now = (nowOverride instanceof Date) ? nowOverride : new Date();
   var currentYear = now.getFullYear();
   var currentMonth = now.getMonth();
-  var oneDayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+  var reportWindow = resolveReportWindow(now, {
+    lastReportIso: scriptProps.getProperty("REPORT_LAST_TIME"),
+    prevDayReportIso: scriptProps.getProperty("REPORT_PREV_DAY_TIME"),
+    monthPeriodKey: scriptProps.getProperty("REPORT_MONTH_KEY"),
+    monthPeriodStartIso: scriptProps.getProperty("REPORT_MONTH_START")
+  });
+  var calendarMonthStart = reportWindow.calendarMonthStart;
+  var periodStart = reportWindow.periodStart;
+  var recentCutoff = reportWindow.recentCutoff;
   var monthlyUncatSpent = 0;
+  var carryoverUncatSpent = 0;
   var monthlyUncatCount = 0;
 
   try {
@@ -854,20 +865,26 @@ function checkAndNotify() {
           var dayKey = dateToKey(tDate);
           dailyMap[dayKey] = (dailyMap[dayKey] || 0) + tAmount;
 
-          // If transaction is newer than 24 hours ago
-          if (tDate > oneDayAgo) {
+          // If transaction occurred since yesterday's report cutoff (clamped to >= periodStart)
+          if (tDate > recentCutoff) {
             if (!recentSpendMap[mapKeyLower]) recentSpendMap[mapKeyLower] = 0;
             recentSpendMap[mapKeyLower] += tAmount;
           }
-          if (tDate.getFullYear() === currentYear && tDate.getMonth() === currentMonth) {
+          var isCalendarMonth = (tDate.getFullYear() === currentYear && tDate.getMonth() === currentMonth);
+          var isCarryover = (tDate > periodStart && tDate < calendarMonthStart);
+          if (isCalendarMonth || isCarryover) {
             if (isUncat) {
               monthlyUncatSpent += tAmount;
               monthlyUncatCount++;
+              if (isCarryover) carryoverUncatSpent += tAmount;
             } else {
               if (!monthlyCategorySpend[mapKeyLower]) {
                 monthlyCategorySpend[mapKeyLower] = { name: rawCat, spent: 0 };
               }
               monthlyCategorySpend[mapKeyLower].spent += tAmount;
+              if (isCarryover) {
+                carryoverCategorySpend[mapKeyLower] = (carryoverCategorySpend[mapKeyLower] || 0) + tAmount;
+              }
             }
           }
         }
@@ -880,7 +897,7 @@ function checkAndNotify() {
   // --- 3. BUILD REPORT ---
   var lastRow = dashSheet.getLastRow();
   var dashData = lastRow > 1 ? dashSheet.getRange(2, 5, lastRow - 1, 3).getValues() : []; // Cols E, F, G
-  var monthName = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), "MMMM");
+  var monthName = Utilities.formatDate(now, ss.getSpreadsheetTimeZone(), "MMMM");
   var messageLines = ["📊 <b>Daily Budget Report (" + monthName + ")</b>"];
 
   var hasUncategorized = false;
@@ -908,7 +925,11 @@ function checkAndNotify() {
 
     if (category.toLowerCase() === "uncategorized") {
       dashHasUncategorizedRow = true;
-      if (spent === 0 && monthlyUncatSpent > 0) spent = monthlyUncatSpent;
+      if (spent === 0 && monthlyUncatSpent > 0) {
+        spent = monthlyUncatSpent;
+      } else if (carryoverUncatSpent > 0) {
+        spent += carryoverUncatSpent;
+      }
       if (spent === 0 && monthlyUncatCount === 0 && recentUncat <= 0 && budget === 0) continue;
 
       if (spent > 0 || monthlyUncatCount > 0 || recentUncat > 0) hasUncategorized = true;
@@ -923,9 +944,12 @@ function checkAndNotify() {
     var catLower = category.toLowerCase();
     seenCategories[catLower] = true;
 
-    // Fallback to Transactions sum if Dashboard Col G formula wasn't configured for this category
+    // Fallback to Transactions sum if Dashboard Col G formula wasn't configured, or add prior-month carryover
+    var carryover = carryoverCategorySpend[catLower] || 0;
     if (spent === 0 && monthlyCategorySpend[catLower] && monthlyCategorySpend[catLower].spent > 0) {
       spent = monthlyCategorySpend[catLower].spent;
+    } else if (carryover > 0) {
+      spent += carryover;
     }
 
     var pct = (budget > 0) ? (spent / budget) : 0;
@@ -1083,6 +1107,13 @@ function checkAndNotify() {
       }
     } catch (e) { console.log("Send Error: " + e.toString()); }
   });
+
+  if (typeof scriptProps.setProperty === "function") {
+    scriptProps.setProperty("REPORT_LAST_TIME", reportWindow.nextState.lastReportIso);
+    scriptProps.setProperty("REPORT_PREV_DAY_TIME", reportWindow.nextState.prevDayReportIso);
+    scriptProps.setProperty("REPORT_MONTH_KEY", reportWindow.nextState.monthPeriodKey);
+    scriptProps.setProperty("REPORT_MONTH_START", reportWindow.nextState.monthPeriodStartIso);
+  }
 }
 
 function getGeminiCategory(merchantName) {
