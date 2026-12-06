@@ -196,20 +196,39 @@ function reprocessCategories() {
     return;
   }
 
+  if (typeof ss.toast === "function") {
+    ss.toast("Scanning " + (lastRow - 1) + " transactions...", "Wallet Tools", 5);
+  }
+
   // Scan the entire Transactions sheet (newest rows first) so older repaired rows are also covered
   var range = sheet.getRange(2, 2, lastRow - 1, 4); // Col B (Merchant) to Col E (Raw Text)
   var data = range.getValues();
 
-  // Load Cache (Entire cache is fine, it's usually small)
-  var catData = [];
+  // Build O(1) exact cache + filtered resolved list up front
+  var exactCache = {};
+  var validCache = [];
   if (catSheet && catSheet.getLastRow() > 1) {
-    catData = catSheet.getRange(2, 1, catSheet.getLastRow() - 1, 2).getValues();
+    var catData = catSheet.getRange(2, 1, catSheet.getLastRow() - 1, 2).getValues();
+    for (var c = 0; c < catData.length; c++) {
+      if (isResolvedCategory(catData[c][1])) {
+        var resolvedCat = String(catData[c][1]).trim();
+        var cleanKey = normalizeMerchant(catData[c][0]);
+        if (cleanKey && !exactCache[cleanKey]) exactCache[cleanKey] = resolvedCat;
+        validCache.push([catData[c][0], resolvedCat]);
+      }
+    }
   }
 
-  var MAX_AI_CALLS = 10; // Safety cap per run (~40s sleep total; free tier allows 15 req/min)
+  var MAX_AI_CALLS = 10; // Safety cap per run (~15-30s total; keeps execution snappy)
+  var MAX_RUNTIME_MS = 45000;
+  var startTime = Date.now();
   var updatesCount = 0;
   var aiCallsCount = 0;
   var remainingUncat = 0;
+  var cacheDirty = false;
+  var anyMerchantChanged = false;
+  var failedAiMerchants = {};
+  var changedRows = [];
 
   for (var i = data.length - 1; i >= 0; i--) {
     var merchant = String(data[i][0] || "").trim();
@@ -219,67 +238,114 @@ function reprocessCategories() {
     // Process only if Uncategorized/Empty
     if (currentCat === "Uncategorized" || currentCat === "") {
       if (isCashWithdrawal(rawText)) {
-        data[i][0] = parseMerchant(merchant, rawText);
+        var atmIssuer = parseMerchant(merchant, rawText);
+        var merchantChanged = atmIssuer !== data[i][0];
+        data[i][0] = atmIssuer;
         data[i][2] = "Cash Withdraw";
+        if (merchantChanged) anyMerchantChanged = true;
+        changedRows.push({ rowNum: i + 2, merchant: atmIssuer, category: "Cash Withdraw", merchantChanged: merchantChanged });
         updatesCount++;
         continue;
       }
 
       if (!merchant || isGenericMerchant(merchant)) continue;
 
+      var cleanMerchant = normalizeMerchant(merchant);
       var newCategory = "Uncategorized";
 
-      // 1. FAST: Check Cache First
-      for (var j = 0; j < catData.length; j++) {
-        if (isMerchantMatch(merchant, catData[j][0]) && isResolvedCategory(catData[j][1])) {
-          newCategory = String(catData[j][1]).trim();
-          break;
+      // 1. O(1) Exact Cache, then fuzzy chain/truncation Cache
+      if (cleanMerchant && exactCache[cleanMerchant]) {
+        newCategory = exactCache[cleanMerchant];
+      } else {
+        for (var j = 0; j < validCache.length; j++) {
+          if (isMerchantMatch(merchant, validCache[j][0])) {
+            newCategory = validCache[j][1];
+            break;
+          }
         }
       }
 
-      // 2. SLOW: Ask AI (Only if Cache failed) + Deterministic Keyword Fallback
+      // 2. Instant Local Keyword Fallback BEFORE spending an AI call
+      var newlyResolved = false;
       if (!isResolvedCategory(newCategory)) {
-        if (aiCallsCount < MAX_AI_CALLS) {
-          try {
-            newCategory = getGeminiCategory(merchant);
-            aiCallsCount++;
+        var kwCat = inferCategoryFromKeywords(merchant);
+        if (isResolvedCategory(kwCat)) {
+          newCategory = kwCat;
+          newlyResolved = true;
+          console.log("Classified via keyword fallback: " + merchant + " -> " + newCategory);
+        }
+      }
 
-            // Sleep 4s to stay safe (Free Tier = 15 req/min)
-            Utilities.sleep(4000);
-          } catch (e) {
-            console.log("AI Failed for " + merchant + ": " + e.toString());
-          }
+      // 3. Gemini AI Lookup (memoized per merchant + time-budgeted)
+      if (!isResolvedCategory(newCategory)) {
+        if ((cleanMerchant && failedAiMerchants[cleanMerchant]) ||
+            aiCallsCount >= MAX_AI_CALLS ||
+            (Date.now() - startTime) >= MAX_RUNTIME_MS) {
+          remainingUncat++;
+          continue; // Keep scanning older rows for free cache/keyword hits
         }
 
-        if (!isResolvedCategory(newCategory)) {
-          var kwCat = inferCategoryFromKeywords(merchant);
-          if (isResolvedCategory(kwCat)) {
-            newCategory = kwCat;
-            console.log("Classified via keyword fallback: " + merchant + " -> " + newCategory);
-          }
+        if (aiCallsCount > 0) {
+          Utilities.sleep(1500);
+        }
+
+        try {
+          newCategory = getGeminiCategory(merchant);
+          aiCallsCount++;
+        } catch (e) {
+          aiCallsCount++;
+          console.log("AI Failed for " + merchant + ": " + e.toString());
         }
 
         if (isResolvedCategory(newCategory)) {
-          addToMerchantCache(merchant, newCategory);
-          // Add to local memory so next row uses it instantly
-          catData.push([merchant, newCategory]);
+          newlyResolved = true;
         } else {
+          if (cleanMerchant) failedAiMerchants[cleanMerchant] = true;
           remainingUncat++;
         }
       }
 
-      // 3. Update data array if we found something
+      if (newlyResolved && isResolvedCategory(newCategory)) {
+        addToMerchantCache(merchant, newCategory, true);
+        cacheDirty = true;
+        if (cleanMerchant) exactCache[cleanMerchant] = newCategory;
+        validCache.push([merchant, newCategory]);
+      }
+
+      // 4. Record change if we found a category
       if (isResolvedCategory(newCategory)) {
         data[i][2] = newCategory;
         updatesCount++;
+        changedRows.push({ rowNum: i + 2, merchant: data[i][0], category: newCategory, merchantChanged: false });
       }
     }
   }
 
-  // 4. Write back changes
-  if (updatesCount > 0) {
-    range.setValues(data);
+  // 5. Targeted write-back (avoid rewriting all 1,300+ rows when only a few changed)
+  if (changedRows.length > 0) {
+    if (changedRows.length <= 25) {
+      for (var u = 0; u < changedRows.length; u++) {
+        var r = changedRows[u];
+        sheet.getRange(r.rowNum, 4, 1, 1).setValues([[r.category]]);
+        if (r.merchantChanged) {
+          sheet.getRange(r.rowNum, 2, 1, 1).setValues([[r.merchant]]);
+        }
+      }
+    } else {
+      var catCol = data.map(function (row) { return [row[2]]; });
+      sheet.getRange(2, 4, data.length, 1).setValues(catCol);
+      if (anyMerchantChanged) {
+        var merchCol = data.map(function (row) { return [row[0]]; });
+        sheet.getRange(2, 2, data.length, 1).setValues(merchCol);
+      }
+    }
+  }
+
+  if (changedRows.length > 0 || cacheDirty) {
     SpreadsheetApp.flush();
+  }
+
+  if (updatesCount > 0) {
     var msg = 'Success! Updated ' + updatesCount + ' transaction(s).';
     if (remainingUncat > 0) {
       msg += '\n\n' + remainingUncat + ' uncategorized transaction(s) still remain (batch limit reached or AI returned Uncategorized) — run again if needed.';
@@ -1270,7 +1336,7 @@ function listMyModels() {
  * Adds a new merchant and category to the 'Categories' sheet (Col A & B),
  * skipping duplicates with resolved categories and upgrading blank/Uncategorized rows in-place.
  */
-function addToMerchantCache(merchantName, category) {
+function addToMerchantCache(merchantName, category, skipFlush) {
   if (!merchantName || isGenericMerchant(merchantName) || !isResolvedCategory(category)) return;
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var catSheet = ss.getSheetByName("Categories"); // Or "Merchant Map" if you use that
@@ -1288,7 +1354,7 @@ function addToMerchantCache(merchantName, category) {
       if (cleanExisting === cleanNew || isMerchantMatch(merchantName, data[i][0])) {
         if (!isResolvedCategory(data[i][1])) {
           catSheet.getRange(i + 2, 2, 1, 1).setValues([[category]]);
-          SpreadsheetApp.flush();
+          if (!skipFlush) SpreadsheetApp.flush();
           console.log("Cache: Updated '" + data[i][0] + "' -> '" + category + "'");
         } else {
           console.log("Cache: Merchant '" + merchantName + "' already exists.");
@@ -1300,7 +1366,7 @@ function addToMerchantCache(merchantName, category) {
 
   // 2. Add to the bottom
   catSheet.appendRow([merchantName, category]);
-  SpreadsheetApp.flush();
+  if (!skipFlush) SpreadsheetApp.flush();
   console.log("Cache: Added '" + merchantName + "' -> '" + category + "'");
 }
 

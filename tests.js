@@ -1135,6 +1135,26 @@ test("fixMisparsedMerchants and reprocessCategories upgrade existing cash withdr
   eq(env.geminiCalls.length, 0, "Gemini must not be called for cash withdrawal");
   eq(cachedMerchants().length, 0, "Cal must not be cached");
 });
+test("reprocessCategories memoizes failed AI lookups and resolves keyword merchants without calling Gemini", function () {
+  setupEnv({
+    transactions: [
+      [hoursAgo(10), "Unknown Local Vendor", 40, "Uncategorized", "..."],
+      [hoursAgo(8), "Unknown Local Vendor", 55, "Uncategorized", "..."],
+      [hoursAgo(6), "AIRALO", 53.28, "Uncategorized", "..."],
+      [hoursAgo(4), "Unknown Local Vendor", 20, "Uncategorized", "..."],
+      [hoursAgo(2), "Unknown Local Vendor", 30, "Uncategorized", "..."]
+    ],
+    geminiReply: "Uncategorized"
+  });
+  reprocessCategories();
+  eq(env.geminiCalls.length, 1, "failed AI lookup should be queried only once per merchant");
+  eq(txRows()[0][3], "Uncategorized");
+  eq(txRows()[1][3], "Uncategorized");
+  eq(txRows()[2][3], "Vacation", "AIRALO should resolve via keyword fallback with zero extra Gemini calls");
+  eq(txRows()[3][3], "Uncategorized");
+  eq(txRows()[4][3], "Uncategorized");
+  eq(env.ss.sheets.Categories.rows.slice(1), [["AIRALO", "Vacation"]]);
+});
 
 // ---------------------------------------------------------------------
 section("20. syncAndDeduplicateCategories");
