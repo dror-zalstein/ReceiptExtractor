@@ -69,8 +69,8 @@ function doGet(e) {
   }
 
   // A. Manual Lookup (Cache First)
-  // We check if we already know this merchant to save AI tokens and time.
-  if (!isResolvedCategory(category) && catSheet && catSheet.getLastRow() > 1) {
+  // We check if we already know this merchant to save AI tokens and time (skip generic sender/card-mask fallbacks).
+  if (!isResolvedCategory(category) && !isGenericMerchant(merchant) && catSheet && catSheet.getLastRow() > 1) {
     var catData = catSheet.getRange(2, 1, catSheet.getLastRow() - 1, 2).getValues();
 
     for (var c = 0; c < catData.length; c++) {
@@ -1136,7 +1136,7 @@ function getGeminiCategory(merchantName) {
     "- Restaurants, cafes, bars, pubs, cocktail bars, nightlife, wineries, bakeries, ice cream shops, fast food, food delivery ('שווארמה', 'פלאפל', 'שיפודי', 'פיצה', 'בורגר', 'סושי', 'חומוס', 'קפה', 'מאפייה', 'בייקרי', 'גלידה', 'מסעדה', 'Shipudei', 'Falafel', 'Shawarma', 'Cafe', 'Bar', 'Pub', 'Kokpit 67') -> 'Restaurants'\n" +
     "- Supermarkets, mini-markets, grocery stores, butchers, greengrocers ('Super', 'Shufersal', 'Market', 'AM:PM') -> 'Groceries'\n" +
     "- Pharmacies, drugstores, clinics, doctors, dentists ('Pharm', 'Drugstore', 'Super-Pharm', 'Be', 'Dental', 'Medical', 'Clinic') -> 'Health'\n" +
-    "- Travel agencies, flights, airlines, hotels, resorts, vacation packages, travel booking sites ('Holidays Lines', 'Holiday Lines', 'קווי חופשה', 'Issta', 'El Al', 'Arkia', 'Booking.com', 'Airbnb') -> 'Vacation'\n" +
+    "- Travel agencies, flights, airlines, hotels, resorts, vacation packages, travel booking sites, travel eSIMs ('Holidays Lines', 'Holiday Lines', 'קווי חופשה', 'Issta', 'El Al', 'Arkia', 'Booking.com', 'Airbnb', 'Airalo', 'Holafly', 'Saily', 'eSIM') -> 'Vacation'\n" +
     "- Local daily transit, fuel, parking, tolls, ride-hailing ('Pango', 'Cello', 'Gett', 'Uber', 'Rav-Kav', 'Paz', 'Sonol', 'Delek', 'Dor Alon', 'Highway 6') -> 'Transport'\n" +
     "- ATM / cash withdrawals ('ATM', 'Euronet', 'Cash Withdrawal') -> 'Cash Withdraw'\n" +
     "- 'Ikea', furniture, hardware, home goods -> 'Home Improvement'\n" +

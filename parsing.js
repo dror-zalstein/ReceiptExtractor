@@ -186,13 +186,15 @@ function parseMerchant(rawMerchant, rawText) {
   // overrode the earlier ones, so "... בסך 499 ש"ח בתאריך 01/10" became "תאריך 01/10".)
   if (isSMS && !isCibus) {
     var patterns = [
-      // Attempt 0: "המסתיים ב-? 1234 ב-?[Merchant]\nבסך" (Cal multiline/inline card-ending format)
-      /המסתיים\s+ב-?\s*\d{4}\s+ב-?\s*(?!\d{1,2}[./]\d{1,2})([^\r\n]+?)\s+(?:בסך|על סך)/,
+      // Attempt 0: "[הש]מסתיים ב-? 1234 ב-?[Merchant]\nבסך" (Cal multiline/inline card-ending format)
+      /[הש]מסתיים\s+ב-?\s*\d{4}\s+ב-?\s*(?!\d{1,2}[./]\d{1,2})([^\r\n]+?)\s+(?:בסך|על סך)/,
       // Attempt 1: "לחיוב ב-[Merchant]... על סך" (Merchant FIRST)
       /לחיוב ב-(.*?)\s+על סך/,
       // Attempt 2: "עסקה/עסקת [...] ב-[Merchant] בסך" (Merchant MIDDLE - Cal/Max, allows newlines)
       // Negative lookahead skips transaction dates ("ב-14/10") and card digits ("ב-1234 ב...")
       /עסק[הת]\s+(?:[\s\S]*?\s+)?ב-(?!\s*(?:\d{1,2}[./]\d{1,2}|\d{4}\s+ב))([^\r\n]+?)\s+(?:בסך|על סך)/,
+      // Attempt 2b: "עסקה/עסקת [...] ב[Merchant] בסך" (hyphenless Cal/foreign SMS like "...לעסקה בחו"ל בAIRALO בסך 14.40 $")
+      /עסק[הת][\s\S]*?\s+ב(?!-?\s*(?:חו["״']?ל(?:\s|$)|כרטיס(?:ך|\s|$)|תאריך(?:\s|$)|\d{1,2}[./]\d{1,2}(?:\s|$)|\d{4}(?:\s|$)))(?:-?\s*)([^\r\n]+?)\s+(?:בסך|על סך)/,
       // Attempt 3: "בסך/בסכום ... ב[Merchant]" (Merchant LAST - Isracard, incl. 3DS verification SMSes)
       // Matches until the end of the sentence/line, without stopping at internal dots within acronyms
       /(?:בסך|בסכום) .*? ב(?!-?\s*(?:כרטיס(?:ך|\s|$)|תאריך(?:\s|$)))(?:-?\s*)(.*?)(?:\.\s*(?:\r?\n|$|למידע|לשירותך)|,\s*(?:\r?\n|$)|\r?\n|$)/
@@ -520,8 +522,8 @@ var KEYWORD_CATEGORY_RULES = [
   },
   {
     category: "Vacation",
-    hebrew: ["קווי חופשה", "אל על", "ישראייר", "ארקיע", "איסתא", "בוקינג"],
-    english: /\bholidays?\s+lines\b|\bbooking\.com\b|\bairbnb\b|\bissta\b|\bel[\s\-]*al\b|\barkia\b|\bisrair\b/i
+    hebrew: ["קווי חופשה", "אל על", "ישראייר", "ארקיע", "איסתא", "בוקינג", "איראלו", "איסים"],
+    english: /\bholidays?\s+lines\b|\bbooking\.com\b|\bairbnb\b|\bissta\b|\bel[\s\-]*al\b|\barkia\b|\bisrair\b|\bairalo\b|\bholafly\b|\bsaily\b|\bubigi\b|\besim\b/i
   },
   {
     category: "Transport",

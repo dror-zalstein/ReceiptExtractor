@@ -387,6 +387,25 @@ test("Clean Cal multiline online/phone format ('המסתיים ב 1234 בGoogle 
   eq(lastTx().merchant, "Google YouTube");
   approx(lastTx().amount, 54.9);
 });
+test("Clean Cal foreign transaction SMS ('שמסתיים ב 1234 ... לעסקה בחו\"ל בAIRALO בסך 14.40 $') extracts AIRALO, ignores poisoned Cal cache, and classifies as Vacation", function () {
+  var sms = "היי, בכרטיס ויזה  שמסתיים ב 1234 קיבלנו בתאריך 06/12 בקשה לעסקה בחו\"ל בAIRALO בסך 14.40 $.\n" +
+    "אפשר לראות מידע נוסף על העסקה באפליקציה\nhttps://www.cal-online.co.il/mobile?link=2018&ts=cal&tm=sms&tc=app330\nתמיד לשירותך,\nכאל";
+
+  setupEnv({ categories: [["Cal", "Cash Withdraw"]], geminiReply: "Vacation" });
+  eq(send("Cal", sms), "Success");
+  eq(lastTx().merchant, "AIRALO");
+  approx(lastTx().amount, 14.40 * RATES.USD);
+  eq(lastTx().category, "Vacation");
+  ok(cachedMerchants().indexOf("AIRALO") > -1, "AIRALO should be cached");
+  var prompt = JSON.parse(env.geminiCalls[0].payload).contents[0].parts[0].text;
+  ok(prompt.indexOf("Airalo") > -1 && prompt.indexOf("eSIM") > -1, "prompt Vacation rule should include Airalo and eSIM");
+
+  setupEnv({ categories: [["Cal", "Cash Withdraw"]], geminiReply: "Uncategorized" });
+  eq(send("Cal", sms), "Success");
+  eq(lastTx().merchant, "AIRALO");
+  eq(lastTx().category, "Vacation");
+  eq(env.ss.sheets.Categories.rows.slice(1)[1], ["AIRALO", "Vacation"]);
+});
 test("Merchant starting with Hebrew Bet ('באג') is not truncated", function () {
   setupEnv();
   send("Isracard", "בכרטיסך 1234 אושרה עסקה ב-14/11 בסך 100.00 ש\"ח בבאג.");
@@ -673,6 +692,13 @@ test("#9d Card mask string ('כרטיס Mastercard ... ••1234') is treated a
   send("SMS", "עסקה בסך 15.00 ₪ בכרטיס Mastercard Corporate Gold ••1234");
   eq(env.geminiCalls.length, 0, "Gemini calls");
   eq(cachedMerchants().length, 0, "card mask must not be cached");
+  eq(lastTx().category, "Uncategorized");
+});
+test("#9e Generic sender ('Cal') skips Categories cache lookup during doGet even if poisoned", function () {
+  setupEnv({ categories: [["Cal", "Cash Withdraw"]], geminiReply: "Bills" });
+  send("Cal", "חויבת 50 ₪ בכרטיס 1234");
+  eq(env.geminiCalls.length, 0, "Gemini calls");
+  eq(lastTx().merchant, "Cal");
   eq(lastTx().category, "Uncategorized");
 });
 
@@ -1022,6 +1048,25 @@ test("fixMisparsedMerchants repairs Isracard 'בסכום' 3DS SMS fallback to ac
   fixMisparsedMerchants();
   eq(txRows()[0][1], "HOLIDAYS LINES");
   eq(txRows()[0][3], "Vacation");
+});
+test("fixMisparsedMerchants and reprocessCategories repair poisoned Cal Airalo row to AIRALO / Vacation", function () {
+  var airaloSms = "היי, בכרטיס ויזה  שמסתיים ב 1234 קיבלנו בתאריך 06/12 בקשה לעסקה בחו\"ל בAIRALO בסך 14.40 $.\n" +
+    "אפשר לראות מידע נוסף על העסקה באפליקציה\nhttps://www.cal-online.co.il/mobile?link=2018&ts=cal&tm=sms&tc=app330\nתמיד לשירותך,\nכאל [Orig: 14.40 $]";
+  setupEnv({
+    transactions: [
+      [hoursAgo(2), "Cal", 53.28, "Cash Withdraw", airaloSms]
+    ],
+    categories: [["Cal", "Cash Withdraw"]],
+    geminiReply: "Uncategorized"
+  });
+  fixMisparsedMerchants();
+  eq(txRows()[0][1], "AIRALO");
+  eq(txRows()[0][3], "Uncategorized");
+  eq(cachedMerchants().length, 0, "poisoned 'Cal' must be removed from Categories");
+
+  reprocessCategories();
+  eq(txRows()[0][3], "Vacation");
+  eq(env.ss.sheets.Categories.rows.slice(1), [["AIRALO", "Vacation"]]);
 });
 test("fixMisparsedMerchants recovers Google Wallet merchants from Debug tab by text + timestamp, cleans poisoned Categories, and resets stale categories", function () {
   var t1 = new Date(Date.now() - 48 * 3600 * 1000);
