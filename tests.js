@@ -1155,6 +1155,27 @@ test("reprocessCategories memoizes failed AI lookups and resolves keyword mercha
   eq(txRows()[4][3], "Uncategorized");
   eq(env.ss.sheets.Categories.rows.slice(1), [["AIRALO", "Vacation"]]);
 });
+test("reprocessRecentCategories scans only newest 50 rows and batches new Categories rows in one pass", function () {
+  var rows = [
+    [hoursAgo(500), "AIRALO", 50, "Uncategorized", "..."] // Row 0 (older than last 50)
+  ];
+  for (var i = 0; i < 55; i++) {
+    rows.push([hoursAgo(200 - i), "שופרסל", 100, "Groceries", "..."]);
+  }
+  rows.push([hoursAgo(3), "AIRALO", 53.28, "Uncategorized", "..."]);
+  rows.push([hoursAgo(2), "שווארמה הסולטן", 77, "Uncategorized", "..."]);
+
+  setupEnv({ transactions: rows });
+  reprocessRecentCategories();
+  eq(txRows()[0][3], "Uncategorized", "older row beyond last 50 must remain untouched");
+  eq(txRows()[56][3], "Vacation", "recent AIRALO row should update");
+  eq(txRows()[57][3], "Restaurants", "recent Shawarma row should update");
+  eq(env.ss.sheets.Categories.rows.slice(1).length, 2, "both new merchants should batch-append to Categories");
+
+  reprocessCategories();
+  eq(txRows()[0][3], "Vacation", "full scan should categorize older AIRALO row");
+  eq(env.ss.sheets.Categories.rows.slice(1).length, 2, "must not duplicate AIRALO in Categories");
+});
 
 // ---------------------------------------------------------------------
 section("20. syncAndDeduplicateCategories");

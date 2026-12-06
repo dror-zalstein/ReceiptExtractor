@@ -37,7 +37,7 @@ flowchart TD
 | [`קוד.js`](קוד.js) | Apps Script entry points (`doGet`, `onOpen`, `checkAndNotify`), `LockService` deduplication, Gemini API call, currency conversion, and `Wallet Tools` repair utilities. *(Named in Hebrew to match the bound Apps Script project file.)* |
 | [`parsing.js`](parsing.js) | Pure parsing and validation helpers (`findAdReason`, `parseMerchant`, `extractAmount`, `parseLocaleNumber`, `isMerchantMatch`, `normalizeCategory`, `CATEGORIES`). Contains zero Apps Script calls so it runs identically in Node and Apps Script. |
 | [`appsscript.json`](appsscript.json) | Apps Script manifest (`Asia/Jerusalem` timezone, V8 runtime, Web App `USER_DEPLOYING` + `ANYONE_ANONYMOUS`). |
-| [`tests.js`](tests.js) | Local Node.js test suite (100 tests) that loads `parsing.js` and `קוד.js` into a mocked Apps Script `vm` context. Excluded from `clasp push` via `.claspignore`. |
+| [`tests.js`](tests.js) | Local Node.js test suite (101 tests) that loads `parsing.js` and `קוד.js` into a mocked Apps Script `vm` context. Excluded from `clasp push` via `.claspignore`. |
 | [`.clasp.json.example`](.clasp.json.example) | Template for binding [`clasp`](https://github.com/google/clasp) to your own Apps Script project. Real `.clasp.json` is gitignored. |
 | [`.claspignore`](.claspignore) | Ensures only `appsscript.json`, `parsing.js`, and `קוד.js` are pushed to Apps Script. |
 | [`CONTEXT.md`](CONTEXT.md) | Architectural invariants and "do not touch" safeguards for contributors. |
@@ -264,7 +264,8 @@ When you open the spreadsheet, `onOpen()` adds a **`Wallet Tools`** menu with ma
 
 | Menu Item | Function | What It Does |
 | :--- | :--- | :--- |
-| **Update All Categories** | `reprocessCategories()` | Scans all rows of `Transactions` (newest first) where Category is empty or `Uncategorized`, skips generic/card-mask names, performs O(1) exact cache + fuzzy cache lookups, runs instant keyword matching (`inferCategoryFromKeywords`) before AI, memoizes failed AI lookups, queries Gemini for up to 10 unique items within a 45s budget, and performs targeted cell writes. |
+| **Update Recent Categories (Last 50)** | `reprocessRecentCategories()` | Fast-path scan of the latest 50 rows of `Transactions` (newest first) using pre-normalized cache, keyword matching, up to 5 memoized Gemini calls (`25s` budget), batched writes, and a non-blocking toast notification. |
+| **Update All Categories** | `reprocessCategories()` | Full-sheet scan of `Transactions` (newest first) using pre-normalized O(1)/zero-regex fuzzy cache, instant keyword matching, memoized failed AI lookups, batched writes, and a non-blocking toast (with no modal alert blocking completion). |
 | **Sync & Deduplicate Categories** | `syncAndDeduplicateCategories()` | Deletes newer duplicate rows in `Categories` (keeping the oldest/canonical category) and backfills missing non-generic merchants from `Transactions`. |
 | **Fix Misparsed Merchants** | `fixMisparsedMerchants()` | Cleans poisoned generic/card-mask entries from `Categories`, re-runs `parseMerchant()` on Column E (`Raw Text`) across all `Transactions` rows, recovers lost Google Wallet merchants from `Debug` (matching normalized text + timestamp), and updates/resets categories accordingly. |
 | **Fix Zero Amounts** | `fixZeroAmounts()` | Re-runs `extractAmount()` on rows where `Amount` is `0` or blank. |
@@ -281,7 +282,7 @@ All pure parsing logic is shared between Google Apps Script and Node.js.
 node tests.js
 ```
 
-`tests.js` loads `parsing.js` and `קוד.js` into Node's `vm` with mocked Apps Script services (`SpreadsheetApp`, `LockService`, `PropertiesService`, `UrlFetchApp`, `Charts`, `ContentService`, `Utilities`) and executes **100 unit and regression tests** covering:
+`tests.js` loads `parsing.js` and `קוד.js` into Node's `vm` with mocked Apps Script services (`SpreadsheetApp`, `LockService`, `PropertiesService`, `UrlFetchApp`, `Charts`, `ContentService`, `Utilities`) and executes **101 unit and regression tests** covering:
 - Ad/promo filtering and safety words
 - Israeli card SMS formats (Isracard, Cal, MAX, Cibus, Google Wallet)
 - Locale number parsing, Unicode direction marks, and currency conversion

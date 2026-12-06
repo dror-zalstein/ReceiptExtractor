@@ -387,16 +387,13 @@ function normalizeMerchant(name) {
     .trim();
 }
 
-/**
- * Checks if an incoming merchant matches a cached merchant name:
- * 1. Exact match after normalization
- * 2. Base chain match: incoming is "י דראגסטורס - פרישמ", cached is "י דראגסטורס"
- * 3. Truncation match: terminal cut 1-2 chars at the end (e.g. פרישמ vs פרישמן)
- */
-function isMerchantMatch(incomingRaw, cachedRaw) {
-  var cleanIncoming = normalizeMerchant(incomingRaw);
-  var cleanCached = normalizeMerchant(cachedRaw);
+function extractNormalizedBase_(rawName) {
+  var parts = String(rawName || "").split(/\s*[-–—]\s*/);
+  return parts.length > 1 ? normalizeMerchant(parts[0]) : "";
+}
 
+/** Zero-regex matcher for pre-normalized incoming + cached merchant strings. */
+function isNormalizedMerchantMatch_(cleanIncoming, cleanBase, cleanCached) {
   if (!cleanCached || !cleanIncoming) return false;
 
   // 1. Exact full-name match
@@ -404,11 +401,7 @@ function isMerchantMatch(incomingRaw, cachedRaw) {
 
   // 2. Base chain match:
   // a) incoming has branch with dash: "י דראגסטורס - פרישמ", cached is "י דראגסטורס"
-  var parts = String(incomingRaw || "").split(/\s*[-–—]\s*/);
-  if (parts.length > 1) {
-    var cleanBase = normalizeMerchant(parts[0]);
-    if (cleanBase && cleanBase === cleanCached) return true;
-  }
+  if (cleanBase && cleanBase === cleanCached) return true;
 
   // b) incoming starts with the cached chain name followed by space:
   // e.g. "אי.אם.פי.אם כצנלסון" starts with "אי.אם.פי.אם "
@@ -423,6 +416,20 @@ function isMerchantMatch(incomingRaw, cachedRaw) {
   if (cleanCached.length >= 8 && cleanIncoming.startsWith(cleanCached) && (cleanIncoming.length - cleanCached.length) <= 2) return true;
 
   return false;
+}
+
+/**
+ * Checks if an incoming merchant matches a cached merchant name:
+ * 1. Exact match after normalization
+ * 2. Base chain match: incoming is "י דראגסטורס - פרישמ", cached is "י דראגסטורס"
+ * 3. Truncation match: terminal cut 1-2 chars at the end (e.g. פרישמ vs פרישמן)
+ */
+function isMerchantMatch(incomingRaw, cachedRaw) {
+  return isNormalizedMerchantMatch_(
+    normalizeMerchant(incomingRaw),
+    extractNormalizedBase_(incomingRaw),
+    normalizeMerchant(cachedRaw)
+  );
 }
 
 var CATEGORY_ALIASES = {

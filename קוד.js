@@ -176,6 +176,7 @@ function doGet(e) {
 function onOpen() {
   var ui = SpreadsheetApp.getUi();
   ui.createMenu('Wallet Tools')
+    .addItem('Update Recent Categories (Last 50)', 'reprocessRecentCategories')
     .addItem('Update All Categories', 'reprocessCategories')
     .addItem('Sync & Deduplicate Categories', 'syncAndDeduplicateCategories')
     .addItem('Fix Misparsed Merchants', 'fixMisparsedMerchants')
@@ -185,57 +186,80 @@ function onOpen() {
     .addToUi();
 }
 
+function reprocessRecentCategories() {
+  return reprocessCategories_(50);
+}
+
 function reprocessCategories() {
+  return reprocessCategories_(0);
+}
+
+function reprocessCategories_(maxRowsToScan) {
+  var tStart = Date.now();
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheet = ss.getSheetByName("Transactions");
   var catSheet = ss.getSheetByName("Categories");
 
   var lastRow = sheet.getLastRow();
   if (lastRow < 2) {
-    SpreadsheetApp.getUi().alert('No transactions found.');
+    if (typeof ss.toast === "function") {
+      ss.toast("No transactions found.", "Wallet Tools", 5);
+    }
     return;
   }
 
+  var startRow = (maxRowsToScan > 0) ? Math.max(2, lastRow - maxRowsToScan + 1) : 2;
+  var numRows = lastRow - startRow + 1;
+
   if (typeof ss.toast === "function") {
-    ss.toast("Scanning " + (lastRow - 1) + " transactions...", "Wallet Tools", 5);
+    ss.toast("Scanning " + numRows + " transaction(s)...", "Wallet Tools", 5);
   }
 
-  // Scan the entire Transactions sheet (newest rows first) so older repaired rows are also covered
-  var range = sheet.getRange(2, 2, lastRow - 1, 4); // Col B (Merchant) to Col E (Raw Text)
+  // Single sheet read (newest rows scanned first)
+  var range = sheet.getRange(startRow, 2, numRows, 4); // Col B (Merchant) to Col E (Raw Text)
   var data = range.getValues();
 
-  // Build O(1) exact cache + filtered resolved list up front
-  var exactCache = {};
-  var validCache = [];
+  // Single Categories read + one-time pre-normalization
+  var existingCatByClean = {}; // cleanKey -> { rowNum, resolved, name }
+  var exactCache = {};         // cleanKey -> category
+  var validCache = [];         // [{ clean, cat }]
   if (catSheet && catSheet.getLastRow() > 1) {
     var catData = catSheet.getRange(2, 1, catSheet.getLastRow() - 1, 2).getValues();
     for (var c = 0; c < catData.length; c++) {
-      if (isResolvedCategory(catData[c][1])) {
+      var rawCatMerchant = catData[c][0];
+      var cleanKey = normalizeMerchant(rawCatMerchant);
+      var resolved = isResolvedCategory(catData[c][1]);
+      if (cleanKey && !existingCatByClean[cleanKey]) {
+        existingCatByClean[cleanKey] = { rowNum: c + 2, resolved: resolved, name: rawCatMerchant };
+      }
+      if (resolved) {
         var resolvedCat = String(catData[c][1]).trim();
-        var cleanKey = normalizeMerchant(catData[c][0]);
         if (cleanKey && !exactCache[cleanKey]) exactCache[cleanKey] = resolvedCat;
-        validCache.push([catData[c][0], resolvedCat]);
+        validCache.push({ clean: cleanKey, cat: resolvedCat });
       }
     }
   }
+  var tReadMs = Date.now() - tStart;
 
-  var MAX_AI_CALLS = 10; // Safety cap per run (~15-30s total; keeps execution snappy)
-  var MAX_RUNTIME_MS = 45000;
-  var startTime = Date.now();
+  var MAX_AI_CALLS = 5;
+  var MAX_RUNTIME_MS = 25000;
   var updatesCount = 0;
   var aiCallsCount = 0;
   var remainingUncat = 0;
-  var cacheDirty = false;
   var anyMerchantChanged = false;
+  var fuzzyMisses = {};
   var failedAiMerchants = {};
-  var changedRows = [];
+  var pendingCacheUpdates = []; // [{ rowNum, category }]
+  var pendingCacheAppends = []; // [[merchant, category]]
+  var changedRows = [];         // [{ rowNum, merchant, category, merchantChanged }]
 
+  // Zero SpreadsheetApp calls inside this loop
+  var tLoopStart = Date.now();
   for (var i = data.length - 1; i >= 0; i--) {
     var merchant = String(data[i][0] || "").trim();
     var currentCat = String(data[i][2] || "").trim();
     var rawText = String(data[i][3] || "").trim();
 
-    // Process only if Uncategorized/Empty
     if (currentCat === "Uncategorized" || currentCat === "") {
       if (isCashWithdrawal(rawText)) {
         var atmIssuer = parseMerchant(merchant, rawText);
@@ -243,7 +267,7 @@ function reprocessCategories() {
         data[i][0] = atmIssuer;
         data[i][2] = "Cash Withdraw";
         if (merchantChanged) anyMerchantChanged = true;
-        changedRows.push({ rowNum: i + 2, merchant: atmIssuer, category: "Cash Withdraw", merchantChanged: merchantChanged });
+        changedRows.push({ rowNum: startRow + i, merchant: atmIssuer, category: "Cash Withdraw", merchantChanged: merchantChanged });
         updatesCount++;
         continue;
       }
@@ -251,42 +275,45 @@ function reprocessCategories() {
       if (!merchant || isGenericMerchant(merchant)) continue;
 
       var cleanMerchant = normalizeMerchant(merchant);
+      var cleanBase = extractNormalizedBase_(merchant);
       var newCategory = "Uncategorized";
 
-      // 1. O(1) Exact Cache, then fuzzy chain/truncation Cache
+      // 1. O(1) exact cache, then zero-regex fuzzy cache (memoizing misses)
       if (cleanMerchant && exactCache[cleanMerchant]) {
         newCategory = exactCache[cleanMerchant];
-      } else {
+      } else if (!cleanMerchant || !fuzzyMisses[cleanMerchant]) {
         for (var j = 0; j < validCache.length; j++) {
-          if (isMerchantMatch(merchant, validCache[j][0])) {
-            newCategory = validCache[j][1];
+          if (isNormalizedMerchantMatch_(cleanMerchant, cleanBase, validCache[j].clean)) {
+            newCategory = validCache[j].cat;
             break;
           }
         }
+        if (!isResolvedCategory(newCategory) && cleanMerchant) {
+          fuzzyMisses[cleanMerchant] = true;
+        }
       }
 
-      // 2. Instant Local Keyword Fallback BEFORE spending an AI call
+      // 2. Instant local keyword fallback BEFORE Gemini AI
       var newlyResolved = false;
       if (!isResolvedCategory(newCategory)) {
         var kwCat = inferCategoryFromKeywords(merchant);
         if (isResolvedCategory(kwCat)) {
           newCategory = kwCat;
           newlyResolved = true;
-          console.log("Classified via keyword fallback: " + merchant + " -> " + newCategory);
         }
       }
 
-      // 3. Gemini AI Lookup (memoized per merchant + time-budgeted)
+      // 3. Gemini AI lookup (memoized per merchant + strict budget)
       if (!isResolvedCategory(newCategory)) {
         if ((cleanMerchant && failedAiMerchants[cleanMerchant]) ||
             aiCallsCount >= MAX_AI_CALLS ||
-            (Date.now() - startTime) >= MAX_RUNTIME_MS) {
+            (Date.now() - tStart) >= MAX_RUNTIME_MS) {
           remainingUncat++;
-          continue; // Keep scanning older rows for free cache/keyword hits
+          continue; // Keep scanning for free cache/keyword matches
         }
 
         if (aiCallsCount > 0) {
-          Utilities.sleep(1500);
+          Utilities.sleep(1000);
         }
 
         try {
@@ -306,55 +333,115 @@ function reprocessCategories() {
       }
 
       if (newlyResolved && isResolvedCategory(newCategory)) {
-        addToMerchantCache(merchant, newCategory, true);
-        cacheDirty = true;
-        if (cleanMerchant) exactCache[cleanMerchant] = newCategory;
-        validCache.push([merchant, newCategory]);
+        if (cleanMerchant && existingCatByClean[cleanMerchant]) {
+          if (!existingCatByClean[cleanMerchant].resolved) {
+            pendingCacheUpdates.push({ rowNum: existingCatByClean[cleanMerchant].rowNum, category: newCategory });
+            existingCatByClean[cleanMerchant].resolved = true;
+          }
+        } else {
+          pendingCacheAppends.push([merchant, newCategory]);
+          if (cleanMerchant) {
+            existingCatByClean[cleanMerchant] = { rowNum: -1, resolved: true, name: merchant };
+          }
+        }
+        if (cleanMerchant) {
+          exactCache[cleanMerchant] = newCategory;
+          delete fuzzyMisses[cleanMerchant];
+        }
+        validCache.push({ clean: cleanMerchant, cat: newCategory });
       }
 
-      // 4. Record change if we found a category
       if (isResolvedCategory(newCategory)) {
         data[i][2] = newCategory;
         updatesCount++;
-        changedRows.push({ rowNum: i + 2, merchant: data[i][0], category: newCategory, merchantChanged: false });
+        changedRows.push({ rowNum: startRow + i, merchant: data[i][0], category: newCategory, merchantChanged: false });
       }
     }
   }
+  var tLoopMs = Date.now() - tLoopStart;
 
-  // 5. Targeted write-back (avoid rewriting all 1,300+ rows when only a few changed)
+  // 4. Batched write-back after loop (safe against Typed Column validation)
+  var tWriteStart = Date.now();
   if (changedRows.length > 0) {
     if (changedRows.length <= 25) {
       for (var u = 0; u < changedRows.length; u++) {
         var r = changedRows[u];
-        sheet.getRange(r.rowNum, 4, 1, 1).setValues([[r.category]]);
+        try {
+          sheet.getRange(r.rowNum, 4, 1, 1).setValues([[r.category]]);
+        } catch (valErr) {
+          console.log("⚠️ Skipping row " + r.rowNum + " Category '" + r.category + "': " + valErr.toString());
+        }
         if (r.merchantChanged) {
           sheet.getRange(r.rowNum, 2, 1, 1).setValues([[r.merchant]]);
         }
       }
     } else {
-      var catCol = data.map(function (row) { return [row[2]]; });
-      sheet.getRange(2, 4, data.length, 1).setValues(catCol);
+      try {
+        var catCol = data.map(function (row) { return [row[2]]; });
+        sheet.getRange(startRow, 4, data.length, 1).setValues(catCol);
+      } catch (batchErr) {
+        console.log("⚠️ Batch category write failed (" + batchErr.toString() + "), falling back per-row...");
+        for (var u2 = 0; u2 < changedRows.length; u2++) {
+          try {
+            sheet.getRange(changedRows[u2].rowNum, 4, 1, 1).setValues([[changedRows[u2].category]]);
+          } catch (rowErr) {
+            console.log("⚠️ Skipping row " + changedRows[u2].rowNum + ": " + rowErr.toString());
+          }
+        }
+      }
       if (anyMerchantChanged) {
         var merchCol = data.map(function (row) { return [row[0]]; });
-        sheet.getRange(2, 2, data.length, 1).setValues(merchCol);
+        sheet.getRange(startRow, 2, data.length, 1).setValues(merchCol);
       }
     }
   }
 
-  if (changedRows.length > 0 || cacheDirty) {
-    SpreadsheetApp.flush();
+  if (catSheet) {
+    for (var cu = 0; cu < pendingCacheUpdates.length; cu++) {
+      catSheet.getRange(pendingCacheUpdates[cu].rowNum, 2, 1, 1).setValues([[pendingCacheUpdates[cu].category]]);
+    }
+    if (pendingCacheAppends.length > 0) {
+      var catLast = Math.max(1, catSheet.getLastRow());
+      if (typeof catSheet.getMaxRows === "function" && typeof catSheet.insertRowsAfter === "function") {
+        var neededRows = (catLast + pendingCacheAppends.length) - catSheet.getMaxRows();
+        if (neededRows > 0) catSheet.insertRowsAfter(catSheet.getMaxRows(), neededRows);
+      }
+      catSheet.getRange(catLast + 1, 1, pendingCacheAppends.length, 2).setValues(pendingCacheAppends);
+    }
   }
 
+  if (changedRows.length > 0 || pendingCacheUpdates.length > 0 || pendingCacheAppends.length > 0) {
+    SpreadsheetApp.flush();
+  }
+  var tWriteMs = Date.now() - tWriteStart;
+  var tTotalMs = Date.now() - tStart;
+
+  console.log(
+    "[reprocessCategories] scanned=" + numRows +
+    " readMs=" + tReadMs +
+    " loopMs=" + tLoopMs +
+    " writeMs=" + tWriteMs +
+    " totalMs=" + tTotalMs +
+    " updated=" + updatesCount +
+    " aiCalls=" + aiCallsCount +
+    " remainingUncat=" + remainingUncat
+  );
+
+  var msg;
   if (updatesCount > 0) {
-    var msg = 'Success! Updated ' + updatesCount + ' transaction(s).';
+    msg = "Updated " + updatesCount + " transaction(s) in " + (tTotalMs / 1000).toFixed(1) + "s.";
     if (remainingUncat > 0) {
-      msg += '\n\n' + remainingUncat + ' uncategorized transaction(s) still remain (batch limit reached or AI returned Uncategorized) — run again if needed.';
+      msg += " " + remainingUncat + " uncategorized remain — run again if needed.";
     }
-    SpreadsheetApp.getUi().alert(msg);
   } else if (remainingUncat > 0) {
-    SpreadsheetApp.getUi().alert('No new categories found (' + remainingUncat + ' uncategorized transaction(s) still remain).');
+    msg = "No new categories found (" + remainingUncat + " uncategorized remain).";
   } else {
-    SpreadsheetApp.getUi().alert('No uncategorized transactions found.');
+    msg = "No uncategorized transactions found in last " + numRows + " rows.";
+  }
+
+  // Non-blocking toast so Apps Script never blocks waiting on an unclicked modal dialog
+  if (typeof ss.toast === "function") {
+    ss.toast(msg, "Wallet Tools", 10);
   }
 }
 
