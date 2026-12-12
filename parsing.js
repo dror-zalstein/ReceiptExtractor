@@ -69,7 +69,7 @@ var TX_KEYWORDS = [
 // (and to `foreignCurrencies` in fixUnconvertedForeignTransactions).
 var CURRENCY_PATTERNS = {
   USD: "(?:USD|\\$)",
-  EUR: "(?:EURO?|€)",
+  EUR: "(?:(?<![A-Za-z])(?:EURO?|EU)(?![A-Za-z])|€)",
   CZK: "(?:CZK|Kč)",
   GBP: "(?:GBP|£)",
   ILS: "(?:ILS|NIS|ש\"?ח|₪)"

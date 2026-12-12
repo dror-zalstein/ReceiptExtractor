@@ -583,6 +583,18 @@ test("#5e (regression) Thousands-only '1,234 ₪' → 1234", function () {
   send("IKEA", "Payment 1,234 ₪");
   approx(lastTx().amount, 1234);
 });
+test("#5f Cal foreign SMS '166.00 EU.' extracts INDIA CLUB, detects EUR, and does not false-match Euronet/bleu", function () {
+  var sms = "היי, בכרטיס ויזה  שמסתיים ב 1234 קיבלנו בתאריך 08/12 בקשה לעסקה בחו\"ל בINDIA CLUB בסך 166.00 EU.\n" +
+    "אפשר לראות מידע נוסף על העסקה באפליקציה\nhttps://www.cal-online.co.il/mobile?link=2018&ts=cal&tm=sms&tc=app330\nתמיד לשירותך,\nכאל";
+  setupEnv();
+  eq(send("Cal", sms), "Success");
+  eq(lastTx().merchant, "INDIA CLUB");
+  approx(lastTx().amount, 166 * RATES.EUR);
+  ok(lastTx().raw.indexOf("[Orig: 166.00 EU]") > -1, "expected [Orig: 166.00 EU] in: " + lastTx().raw);
+
+  eq(extractAmount("Euronet 50 ₪").currency, "ILS");
+  eq(extractAmount("Charged 50 ILS at bleu").currency, "ILS");
+});
 
 // ---------------------------------------------------------------------
 section("6/7. Bugs #6 & #7 — NaN amounts and failed conversions");
@@ -606,6 +618,15 @@ test("#7b fixUnconvertedForeignTransactions repairs [UNCONVERTED] rows", functio
   approx(row.amount, 10 * RATES.USD);
   ok(row.raw.indexOf("[Orig: 10 USD]") > -1, "should be tagged [Orig:]: " + row.raw);
   ok(row.raw.indexOf("[UNCONVERTED") === -1, "UNCONVERTED tag should be removed: " + row.raw);
+});
+test("#7c fixUnconvertedForeignTransactions converts unconverted '166.00 EU.' Cal SMS rows via EUR", function () {
+  var sms = "היי, בכרטיס ויזה  שמסתיים ב 1234 קיבלנו בתאריך 08/12 בקשה לעסקה בחו\"ל בINDIA CLUB בסך 166.00 EU.\n" +
+    "אפשר לראות מידע נוסף על העסקה באפליקציה\nhttps://www.cal-online.co.il/mobile?link=2018&ts=cal&tm=sms&tc=app330\nתמיד לשירותך,\nכאל";
+  setupEnv({ transactions: [[hoursAgo(48), "INDIA CLUB", 166, "Vacation", sms]] });
+  fixUnconvertedForeignTransactions();
+  var row = lastTx();
+  approx(row.amount, 166 * RATES.EUR);
+  ok(row.raw.indexOf("[Orig: 166 EUR]") > -1, "should be tagged [Orig: 166 EUR]: " + row.raw);
 });
 
 // ---------------------------------------------------------------------

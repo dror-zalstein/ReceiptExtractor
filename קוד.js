@@ -850,7 +850,7 @@ function fixUnconvertedForeignTransactions() {
   // Currency detection patterns (same tokens as doGet)
   var foreignCurrencies = [
     { code: "USD", pattern: /USD|\$/i },
-    { code: "EUR", pattern: /EURO?|€/i },
+    { code: "EUR", pattern: /(?:(?<![A-Za-z])(?:EURO?|EU)(?![A-Za-z])|€)/i },
     { code: "CZK", pattern: /CZK|Kč/i },
     { code: "GBP", pattern: /GBP|£/i }
   ];
