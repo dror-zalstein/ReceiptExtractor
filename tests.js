@@ -223,6 +223,7 @@ function cachedMerchants() {
   return env.ss.sheets.Categories.rows.slice(1).map(function (r) { return String(r[0]); });
 }
 function hoursAgo(h) { return new Date(Date.now() - h * 3600 * 1000); }
+function minutesAgo(m) { return new Date(Date.now() - m * 60 * 1000); }
 
 function AssertionError(msg) { this.message = msg; }
 function eq(actual, expected, label) {
@@ -1364,6 +1365,146 @@ test("getGeminiCategory logs aiDebug diagnostics to Debug sheet on Uncategorized
 
   fixMisparsedMerchants();
   eq(txRows()[0][1], "golda");
+});
+
+// ---------------------------------------------------------------------
+section("22. Cross-Source Deduplication (Rule C)");
+
+test("Rule C: Google Wallet + Cal SMS (same ILS amount) within 15m is a Cross-Source Duplicate", function () {
+  setupEnv({
+    categories: [["Super Pharm", "Health"]],
+    transactions: [[
+      minutesAgo(5),
+      "Super Pharm",
+      120,
+      "Health",
+      "עסקה בסך 120.00 ₪ בכרטיס Mastercard ••1111"
+    ]]
+  });
+  var calSms = "היי, בכרטיס ויזה המסתיים ב 1111 קיבלנו בתאריך 15/12 בקשה לעסקה בSuper Pharm בסך 120.00 שח.\n" +
+    "אפשר לראות מידע נוסף על העסקה באפליקציה\nhttps://www.cal-online.co.il/mobile?link=example\nתמיד לשירותך,\nכאל";
+  eq(send("Cal", calSms), "Ignored: Cross-Source Duplicate");
+  eq(txRows().length, 1);
+});
+
+test("Rule C: Foreign currency Wallet + Cal SMS with slight FX rate drift within 15m is a Cross-Source Duplicate", function () {
+  var origEur = 84;
+  setupEnv({
+    categories: [["Bavaria Berlin", "Vacation"]],
+    transactions: [[
+      minutesAgo(3),
+      "Bavaria Berlin",
+      Number((origEur * RATES.EUR - 0.05).toFixed(2)),
+      "Vacation",
+      "€84.00 with ויזה עסקי כאל ••2222 [Orig: €84.00]"
+    ]]
+  });
+  var calForeignSms = "היי, בכרטיס ויזה שמסתיים ב 2222 קיבלנו בתאריך 15/12 בקשה לעסקה בחו\"ל בBavaria Berlin בסך 84.00 EU.\n" +
+    "אפשר לראות מידע נוסף על העסקה באפליקציה\nhttps://www.cal-online.co.il/mobile?link=example\nתמיד לשירותך,\nכאל";
+  eq(send("Cal", calForeignSms), "Ignored: Cross-Source Duplicate");
+  eq(txRows().length, 1);
+});
+
+test("Rule C: Cross-script match (Latin Wallet + Hebrew SMS) same amount within 15m is a Cross-Source Duplicate", function () {
+  setupEnv({
+    categories: [["סופר פארם בורוכוב", "Health"]],
+    transactions: [[
+      minutesAgo(4),
+      "SUPER PHARM BORUHOV GI",
+      75.9,
+      "Health",
+      "עסקה בסך 75.90 ₪ בכרטיס Mastercard Corporate Gold ••XXXX"
+    ]]
+  });
+  var sms = "שלום,\nבכרטיסך המסתיים ב- 1111, אושרה עסקה ב-15/12 בסך 75.90 ש\"ח בסופר פארם בורוכוב.\n" +
+    "למידע נוסף באפליקציה ובאתר: https://isracard.onelink.me/bajD/example.\nלשירותך, ישראכרט";
+  eq(send("Isracard", sms), "Ignored: Cross-Source Duplicate");
+  eq(txRows().length, 1);
+});
+
+test("Rule C: Cal App Push (other) + Cal SMS (sms) within 15m is a Cross-Source Duplicate", function () {
+  setupEnv({
+    categories: [["Super Market", "Groceries"]],
+    transactions: [[
+      minutesAgo(2),
+      "Super Market",
+      89.9,
+      "Groceries",
+      "אושרה עסקה בסך 89.90 ₪ בבית העסק Super Market"
+    ]]
+  });
+  var calSms = "היי, בכרטיס ויזה המסתיים ב 1111 קיבלנו בתאריך 15/12 בקשה לעסקה בSuper Market בסך 89.90 שח.\n" +
+    "אפשר לראות מידע נוסף על העסקה באפליקציה\nhttps://www.cal-online.co.il/mobile?link=example\nתמיד לשירותך,\nכאל";
+  eq(send("Cal", calSms), "Ignored: Cross-Source Duplicate");
+  eq(txRows().length, 1);
+});
+
+test("Rule C does NOT block two separate taps from the same source (Wallet) 3m apart", function () {
+  setupEnv({
+    categories: [["Aroma", "Restaurants"]],
+    transactions: [[
+      minutesAgo(3),
+      "Aroma",
+      18,
+      "Restaurants",
+      "עסקה בסך 18.00 ₪ בכרטיס Mastercard ••1111"
+    ]]
+  });
+  eq(send("Aroma", "עסקה בסך 18.00 ₪ בכרטיס Mastercard ••2222"), "Success");
+  eq(txRows().length, 2);
+});
+
+test("Rule C does NOT block same-script different merchants from different sources within 15m", function () {
+  setupEnv({
+    categories: [["Wolt", "Restaurants"], ["Amazon", "Shopping"]],
+    transactions: [[
+      minutesAgo(5),
+      "Wolt",
+      60,
+      "Restaurants",
+      "עסקה בסך 60.00 ₪ בכרטיס Mastercard ••1111"
+    ]]
+  });
+  var calSms = "היי, בכרטיס ויזה המסתיים ב 1111 קיבלנו בתאריך 15/12 בקשה לעסקה בAmazon בסך 60.00 שח.\n" +
+    "אפשר לראות מידע נוסף על העסקה באפליקציה\nhttps://www.cal-online.co.il/mobile?link=example\nתמיד לשירותך,\nכאל";
+  eq(send("Cal", calSms), "Success");
+  eq(txRows().length, 2);
+});
+
+test("Rule C does NOT block different sources outside the 15-minute window", function () {
+  setupEnv({
+    categories: [["Wolt", "Restaurants"]],
+    transactions: [[
+      minutesAgo(20),
+      "Wolt",
+      60,
+      "Restaurants",
+      "עסקה בסך 60.00 ₪ בכרטיס Mastercard ••1111"
+    ]]
+  });
+  var calSms = "היי, בכרטיס ויזה המסתיים ב 1111 קיבלנו בתאריך 15/12 בקשה לעסקה בWolt בסך 60.00 שח.\n" +
+    "אפשר לראות מידע נוסף על העסקה באפליקציה\nhttps://www.cal-online.co.il/mobile?link=example\nתמיד לשירותך,\nכאל";
+  eq(send("Cal", calSms), "Success");
+  eq(txRows().length, 2);
+});
+
+test("Rule C upgrades generic merchant/category in-place when duplicate carries a resolved merchant", function () {
+  setupEnv({
+    categories: [["Google YouTube", "Subscriptions"]],
+    transactions: [[
+      minutesAgo(2),
+      "Cal",
+      54.9,
+      "Uncategorized",
+      "עסקה בסך 54.90 ₪ בכרטיס ••1111"
+    ]]
+  });
+  var calSms = "היי, ב 15/12 קיבלנו בקשה לעסקת אינטרנט/טלפון בכרטיס ויזה המסתיים ב 1111 בGoogle YouTube בסך 54.90 שח.\n" +
+    "אפשר לראות מידע נוסף על העסקה באפליקציה\nhttps://www.cal-online.co.il/mobile?link=example\nתמיד לשירותך,\nכאל";
+  eq(send("Cal", calSms), "Ignored: Cross-Source Duplicate");
+  eq(txRows().length, 1);
+  eq(lastTx().merchant, "Google YouTube");
+  eq(lastTx().category, "Subscriptions");
 });
 
 // =====================================================================

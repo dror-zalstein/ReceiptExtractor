@@ -692,3 +692,90 @@ function resolveReportWindow(now, storedState) {
     }
   };
 }
+
+/**
+ * Classifies a raw notification/SMS payload by its origin channel so Rule C
+ * only deduplicates notifications arriving from *different* sources.
+ * Checked in order: wallet -> sms -> cibus -> other.
+ */
+function detectSourceKind(rawText) {
+  var text = String(rawText || "").replace(/[\u200B-\u200F\u202A-\u202E\u061C]/g, " ");
+  if (/••\s*[\dX]{4}/i.test(text) ||
+      /^\s*עסקה\s+בסך\s+[\d.,]+\s*₪?\s+בכרטיס\b/i.test(text) ||
+      /\bwith\b.*(?:visa|mastercard|amex|diners|ויזה|מאסטרקארד|כאל|ישראכרט|מקס)/i.test(text)) {
+    return "wallet";
+  }
+  if (/https?:\/\/(?:www\.cal-online|isracard\.onelink|max\.co\.il)/i.test(text) ||
+      /(?:תמיד\s+לשירותך|לשירותך|שמחים\s+לעזור)[,\s]+(?:כאל|ישראכרט|מקס)/i.test(text) ||
+      /(?:קיבלנו[\s\S]*?בקשה\s+לעסקה|זיהינו\s+כעת\s+עסקה)/i.test(text) ||
+      /^\s*(?:היי|שלום)[,\s]+[\s\S]*?(?:בכרטיס|בכרטיסך)/i.test(text)) {
+    return "sms";
+  }
+  if (/cibus|pluxee|סיבוס|הסיבוס\s+שלך/i.test(text)) {
+    return "cibus";
+  }
+  return "other";
+}
+
+/**
+ * Extracts the original transaction amount and currency from "[Orig: ...]" /
+ * "[UNCONVERTED: ...]" tags when present, or directly from rawText otherwise.
+ */
+function extractOriginalAmountKey(rawText) {
+  var text = String(rawText || "");
+  var tagMatch = text.match(/\[(?:Orig|UNCONVERTED):\s*([^\]]+)\]/i);
+  var parsed = extractAmount(tagMatch ? tagMatch[1] : text);
+  if (!(parsed.amount > 0)) return null;
+  return { amount: parsed.amount, currency: parsed.currency };
+}
+
+function areCrossSourceAmountsCompatible_(existingAmount, existingRawText, incomingAmount, incomingRawText) {
+  if (Math.abs(existingAmount - incomingAmount) < 0.01) return true;
+
+  var origA = extractOriginalAmountKey(existingRawText);
+  var origB = extractOriginalAmountKey(incomingRawText);
+  if (origA && origB && origA.currency !== "ILS" &&
+      origA.currency === origB.currency && Math.abs(origA.amount - origB.amount) < 0.01) {
+    if (existingAmount > 0 && incomingAmount > 0) {
+      if (String(existingRawText || "").indexOf("[UNCONVERTED:") > -1 ||
+          String(incomingRawText || "").indexOf("[UNCONVERTED:") > -1) {
+        return true;
+      }
+      var maxIls = Math.max(existingAmount, incomingAmount);
+      if (Math.abs(existingAmount - incomingAmount) / maxIls <= 0.02) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function areCrossSourceMerchantsCompatible_(merchantA, merchantB) {
+  if (isGenericMerchant(merchantA) || isGenericMerchant(merchantB)) return true;
+  if (isMerchantMatch(merchantA, merchantB)) return true;
+
+  var a = String(merchantA || "");
+  var b = String(merchantB || "");
+  var hebA = /[\u0590-\u05FF]/.test(a);
+  var latA = /[A-Za-z]/.test(a);
+  var hebB = /[\u0590-\u05FF]/.test(b);
+  var latB = /[A-Za-z]/.test(b);
+  // Allow Latin Wallet name vs Hebrew SMS name (e.g. "SUPER PHARM BORUHOV GI" vs "סופר פארם בורוכוב")
+  if ((hebA && !latA && latB && !hebB) || (latA && !hebA && hebB && !latB)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Rule C: Detects cross-source duplicates (e.g. Google Wallet + delayed SMS / Bank Push)
+ * arriving within 15 minutes from distinct notification channels.
+ */
+function isCrossSourceDuplicate(existingRow, incoming, diffSeconds) {
+  if (!(diffSeconds < 900)) return false;
+  if (detectSourceKind(existingRow.rawText) === detectSourceKind(incoming.rawText)) return false;
+  if (!areCrossSourceAmountsCompatible_(existingRow.amount, existingRow.rawText, incoming.amount, incoming.rawText)) {
+    return false;
+  }
+  return areCrossSourceMerchantsCompatible_(existingRow.merchant, incoming.merchant);
+}

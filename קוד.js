@@ -123,7 +123,9 @@ function doGet(e) {
 
       for (var i = 0; i < recentData.length; i++) {
         var rDate = new Date(recentData[i][0]);
+        var rMerchant = String(recentData[i][1] || "").trim();
         var rAmount = Number(recentData[i][2]);
+        var rCategory = String(recentData[i][3] || "").trim();
         var rRawText = recentData[i][4]; // Column E
 
         var diffSeconds = Math.abs(now - rDate) / 1000;
@@ -132,6 +134,7 @@ function doGet(e) {
         // RULE A: Machine Gun (Technical Glitch)
         // Same Amount + Arrived within 60 seconds
         if (isAmountMatch && diffSeconds < 60) {
+          upgradeDuplicateRowIfNeeded_(sheet, startRow + i, rMerchant, rCategory, merchant, category, shouldCache);
           console.log("❌ Rejected: Rapid Duplicate (Row " + (startRow + i) + ")");
           return ContentService.createTextOutput("Ignored: Rapid Duplicate");
         }
@@ -142,6 +145,19 @@ function doGet(e) {
         if (isAmountMatch && rawText === rRawText && diffSeconds < 43200) {
           console.log("❌ Rejected: Ghost Replay (Row " + (startRow + i) + ")");
           return ContentService.createTextOutput("Ignored: Ghost Replay");
+        }
+
+        // RULE C: Cross-Source Duplicate (e.g. Google Wallet + delayed SMS / Bank App Push)
+        // Different notification sources, matching amount (or same foreign [Orig:] amount),
+        // compatible merchant, arrived within 15 minutes
+        if (isCrossSourceDuplicate(
+              { merchant: rMerchant, amount: rAmount, rawText: rRawText },
+              { merchant: merchant, amount: amount, rawText: rawText },
+              diffSeconds
+            )) {
+          upgradeDuplicateRowIfNeeded_(sheet, startRow + i, rMerchant, rCategory, merchant, category, shouldCache);
+          console.log("❌ Rejected: Cross-Source Duplicate (Row " + (startRow + i) + ")");
+          return ContentService.createTextOutput("Ignored: Cross-Source Duplicate");
         }
       }
     }
@@ -1455,6 +1471,22 @@ function addToMerchantCache(merchantName, category, skipFlush) {
   catSheet.appendRow([merchantName, category]);
   if (!skipFlush) SpreadsheetApp.flush();
   console.log("Cache: Added '" + merchantName + "' -> '" + category + "'");
+}
+
+/**
+ * Upgrades an existing generic row (e.g. "Cal" / "SMS" / "Uncategorized") in-place
+ * when a cross-source or rapid duplicate arrives carrying a resolved merchant name.
+ */
+function upgradeDuplicateRowIfNeeded_(sheet, rowNum, existingMerchant, existingCategory, newMerchant, newCategory, shouldCache) {
+  if (!isGenericMerchant(existingMerchant) || isGenericMerchant(newMerchant)) return;
+
+  sheet.getRange(rowNum, 2).setValue(newMerchant);
+  if (!isResolvedCategory(existingCategory) && isResolvedCategory(newCategory)) {
+    sheet.getRange(rowNum, 4).setValue(newCategory);
+    if (shouldCache) addToMerchantCache(newMerchant, newCategory);
+  }
+  SpreadsheetApp.flush();
+  console.log("✨ Upgraded duplicate row " + rowNum + " to merchant '" + newMerchant + "'");
 }
 
 function testAI() {
