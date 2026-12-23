@@ -195,6 +195,8 @@ function parseMerchant(rawMerchant, rawText) {
       /עסק[הת]\s+(?:[\s\S]*?\s+)?ב-(?!\s*(?:\d{1,2}[./]\d{1,2}|\d{4}\s+ב))([^\r\n]+?)\s+(?:בסך|על סך)/,
       // Attempt 2b: "עסקה/עסקת [...] ב[Merchant] בסך" (hyphenless Cal/foreign SMS like "...לעסקה בחו"ל בAIRALO בסך 14.40 $")
       /עסק[הת][\s\S]*?\s+ב(?!-?\s*(?:חו["״']?ל(?:\s|$)|כרטיס(?:ך|\s|$)|תאריך(?:\s|$)|\d{1,2}[./]\d{1,2}(?:\s|$)|\d{4}(?:\s|$)))(?:-?\s*)([^\r\n]+?)\s+(?:בסך|על סך)/,
+      // Attempt 2c: Cal App Push format "ב-[Merchant] בסך [Amount] בכרטיס ..."
+      /^\s*ב-(?!\s*(?:כרטיס(?:ך|\s|$)|תאריך(?:\s|$)|\d{1,2}[./]\d{1,2}))([^\r\n]+?)\s+(?:בסך|על סך)\s+[^\r\n]+?\s+בכרטיס(?:\s|$)/,
       // Attempt 3: "בסך/בסכום ... ב[Merchant]" (Merchant LAST - Isracard, incl. 3DS verification SMSes)
       // Matches until the end of the sentence/line, without stopping at internal dots within acronyms
       /(?:בסך|בסכום) .*? ב(?!-?\s*(?:כרטיס(?:ך|\s|$)|תאריך(?:\s|$)))(?:-?\s*)(.*?)(?:\.\s*(?:\r?\n|$|למידע|לשירותך)|,\s*(?:\r?\n|$)|\r?\n|$)/
@@ -701,7 +703,7 @@ function resolveReportWindow(now, storedState) {
 function detectSourceKind(rawText) {
   var text = String(rawText || "").replace(/[\u200B-\u200F\u202A-\u202E\u061C]/g, " ");
   if (/••\s*[\dX]{4}/i.test(text) ||
-      /^\s*עסקה\s+בסך\s+[\d.,]+\s*₪?\s+בכרטיס\b/i.test(text) ||
+      /^\s*עסקה\s+בסך\s+[\d.,]+\s*₪?\s+בכרטיס(?:\s|$)/i.test(text) ||
       /\bwith\b.*(?:visa|mastercard|amex|diners|ויזה|מאסטרקארד|כאל|ישראכרט|מקס)/i.test(text)) {
     return "wallet";
   }
@@ -769,13 +771,37 @@ function areCrossSourceMerchantsCompatible_(merchantA, merchantB) {
 
 /**
  * Rule C: Detects cross-source duplicates (e.g. Google Wallet + delayed SMS / Bank Push)
- * arriving within 15 minutes from distinct notification channels.
+ * arriving within 30 minutes from distinct notification channels.
  */
 function isCrossSourceDuplicate(existingRow, incoming, diffSeconds) {
-  if (!(diffSeconds < 900)) return false;
+  if (!(diffSeconds < 1800)) return false;
   if (detectSourceKind(existingRow.rawText) === detectSourceKind(incoming.rawText)) return false;
   if (!areCrossSourceAmountsCompatible_(existingRow.amount, existingRow.rawText, incoming.amount, incoming.rawText)) {
     return false;
   }
   return areCrossSourceMerchantsCompatible_(existingRow.merchant, incoming.merchant);
+}
+
+/**
+ * Rule D: Detects duplicate ATM / cash withdrawals for the exact same amount on the
+ * same calendar day (regardless of notification delay/source), plus cross-source
+ * duplicates within 2 hours across a midnight boundary.
+ */
+function isCashWithdrawalDuplicate(existingRow, incoming, existingDate, nowDate) {
+  var existingIsCash = existingRow.category === "Cash Withdraw" || isCashWithdrawal(existingRow.rawText);
+  var incomingIsCash = incoming.category === "Cash Withdraw" || isCashWithdrawal(incoming.rawText);
+  if (!existingIsCash || !incomingIsCash) return false;
+  if (!areCrossSourceAmountsCompatible_(existingRow.amount, existingRow.rawText, incoming.amount, incoming.rawText)) {
+    return false;
+  }
+
+  var dA = existingDate instanceof Date ? existingDate : new Date(existingDate);
+  var dB = nowDate instanceof Date ? nowDate : new Date(nowDate);
+  if (isNaN(dA.getTime()) || isNaN(dB.getTime())) return false;
+
+  if (dateToKey(dA) === dateToKey(dB)) return true;
+
+  // Handle late-night withdrawal where push arrives before midnight and SMS after midnight
+  var diffSeconds = Math.abs(dB.getTime() - dA.getTime()) / 1000;
+  return diffSeconds < 7200 && detectSourceKind(existingRow.rawText) !== detectSourceKind(incoming.rawText);
 }

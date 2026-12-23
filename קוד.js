@@ -115,9 +115,9 @@ function doGet(e) {
   try {
     var lastRow = sheet.getLastRow();
     if (lastRow > 1) {
-      // Look back at the last 15 rows
-      var startRow = Math.max(2, lastRow - 14);
-      // Fetch Date (0), Amount (2), and Raw Text (4) — Cols A to E
+      // Look back at the last 50 rows (covers a full day for same-day cash withdrawal dedup)
+      var startRow = Math.max(2, lastRow - 49);
+      // Fetch Date (0), Merchant (1), Amount (2), Category (3), and Raw Text (4) — Cols A to E
       var recentData = sheet.getRange(startRow, 1, lastRow - startRow + 1, 5).getValues();
       var now = new Date();
 
@@ -147,9 +147,22 @@ function doGet(e) {
           return ContentService.createTextOutput("Ignored: Ghost Replay");
         }
 
+        // RULE D: Same-Day Cash Withdrawal Duplicate
+        // Same ATM withdrawal amount on the same calendar day (or cross-source across midnight within 2h)
+        if (isCashWithdrawalDuplicate(
+              { category: rCategory, amount: rAmount, rawText: rRawText },
+              { category: category, amount: amount, rawText: rawText },
+              rDate,
+              now
+            )) {
+          upgradeDuplicateRowIfNeeded_(sheet, startRow + i, rMerchant, rCategory, merchant, category, shouldCache);
+          console.log("❌ Rejected: Duplicate Cash Withdrawal (Row " + (startRow + i) + ")");
+          return ContentService.createTextOutput("Ignored: Duplicate Cash Withdrawal");
+        }
+
         // RULE C: Cross-Source Duplicate (e.g. Google Wallet + delayed SMS / Bank App Push)
         // Different notification sources, matching amount (or same foreign [Orig:] amount),
-        // compatible merchant, arrived within 15 minutes
+        // compatible merchant, arrived within 30 minutes
         if (isCrossSourceDuplicate(
               { merchant: rMerchant, amount: rAmount, rawText: rRawText },
               { merchant: merchant, amount: amount, rawText: rawText },
@@ -1478,7 +1491,11 @@ function addToMerchantCache(merchantName, category, skipFlush) {
  * when a cross-source or rapid duplicate arrives carrying a resolved merchant name.
  */
 function upgradeDuplicateRowIfNeeded_(sheet, rowNum, existingMerchant, existingCategory, newMerchant, newCategory, shouldCache) {
-  if (!isGenericMerchant(existingMerchant) || isGenericMerchant(newMerchant)) return;
+  var isCashIssuerUpgrade = existingCategory === "Cash Withdraw" &&
+    existingMerchant === "ATM" &&
+    /^(?:Cal|Isracard|MAX|Amex|Diners)$/.test(newMerchant);
+
+  if (!isCashIssuerUpgrade && (!isGenericMerchant(existingMerchant) || isGenericMerchant(newMerchant))) return;
 
   sheet.getRange(rowNum, 2).setValue(newMerchant);
   if (!isResolvedCategory(existingCategory) && isResolvedCategory(newCategory)) {

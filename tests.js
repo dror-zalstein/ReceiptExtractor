@@ -1471,7 +1471,10 @@ test("Rule C does NOT block same-script different merchants from different sourc
   eq(txRows().length, 2);
 });
 
-test("Rule C does NOT block different sources outside the 15-minute window", function () {
+test("Rule C blocks different sources at 20m (within 30m window) and allows at 35m (outside 30m window)", function () {
+  var calSms = "היי, בכרטיס ויזה המסתיים ב 1111 קיבלנו בתאריך 15/12 בקשה לעסקה בWolt בסך 60.00 שח.\n" +
+    "אפשר לראות מידע נוסף על העסקה באפליקציה\nhttps://www.cal-online.co.il/mobile?link=example\nתמיד לשירותך,\nכאל";
+
   setupEnv({
     categories: [["Wolt", "Restaurants"]],
     transactions: [[
@@ -1482,8 +1485,19 @@ test("Rule C does NOT block different sources outside the 15-minute window", fun
       "עסקה בסך 60.00 ₪ בכרטיס Mastercard ••1111"
     ]]
   });
-  var calSms = "היי, בכרטיס ויזה המסתיים ב 1111 קיבלנו בתאריך 15/12 בקשה לעסקה בWolt בסך 60.00 שח.\n" +
-    "אפשר לראות מידע נוסף על העסקה באפליקציה\nhttps://www.cal-online.co.il/mobile?link=example\nתמיד לשירותך,\nכאל";
+  eq(send("Cal", calSms), "Ignored: Cross-Source Duplicate");
+  eq(txRows().length, 1);
+
+  setupEnv({
+    categories: [["Wolt", "Restaurants"]],
+    transactions: [[
+      minutesAgo(35),
+      "Wolt",
+      60,
+      "Restaurants",
+      "עסקה בסך 60.00 ₪ בכרטיס Mastercard ••1111"
+    ]]
+  });
   eq(send("Cal", calSms), "Success");
   eq(txRows().length, 2);
 });
@@ -1505,6 +1519,93 @@ test("Rule C upgrades generic merchant/category in-place when duplicate carries 
   eq(txRows().length, 1);
   eq(lastTx().merchant, "Google YouTube");
   eq(lastTx().category, "Subscriptions");
+});
+
+// ---------------------------------------------------------------------
+section("23. Same-Day Cash Withdrawal Dedup (Rule D) & Cal App Push Parsing");
+
+test("Rule D: Cal App Push + delayed Cal SMS for same cash withdrawal amount on same day saves once and upgrades ATM -> Cal", function () {
+  var now = new Date();
+  var sameDayFar = (now.getHours() === 0 && now.getMinutes() < 5)
+    ? new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 55, 0)
+    : new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 1);
+
+  var calAppPush = "ב-משיכת מזומנים בינ\"ל בסך ₪1000 בכרטיס ויזה 1111, פרטים נוספים בעוד רגע באפליקציה >";
+  var calSms = "היי, ב-23/12 בוצעה בכרטיס ויזה המסתיים ב-1111 משיכת מזומן בסך 1000 שח.\n" +
+    "אפשר לצפות במידע נוסף באפליקצית כאל\n" +
+    "https://www.cal-online.co.il/mobile?link=example\n" +
+    "תמיד לשירותך,\nכאל";
+
+  // 1. Direct push parsing check
+  setupEnv();
+  eq(send("כאל", calAppPush), "Success");
+  eq(lastTx().merchant, "Cal");
+  eq(lastTx().amount, 1000);
+  eq(lastTx().category, "Cash Withdraw");
+
+  // 2. Same-day delayed SMS (well outside 30m Rule C window) rejected by Rule D, and ATM upgraded to Cal
+  setupEnv({
+    transactions: [[sameDayFar, "ATM", 1000, "Cash Withdraw", calAppPush]]
+  });
+  eq(send("Cal", calSms), "Ignored: Duplicate Cash Withdrawal");
+  eq(txRows().length, 1);
+  eq(lastTx().merchant, "Cal");
+  eq(lastTx().category, "Cash Withdraw");
+});
+
+test("Rule D: finds same-day cash withdrawal even with >15 transactions logged in between", function () {
+  var now = new Date();
+  var sameDayFar = (now.getHours() === 0 && now.getMinutes() < 5)
+    ? new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 55, 0)
+    : new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 1);
+
+  var rows = [[sameDayFar, "Cal", 1000, "Cash Withdraw", "ב-משיכת מזומנים בינ\"ל בסך ₪1000 בכרטיס ויזה 1111, פרטים נוספים בעוד רגע באפליקציה >"]];
+  for (var k = 1; k <= 20; k++) {
+    rows.push([minutesAgo(40 + k), "Shop " + k, 10 + k, "Shopping", "עסקה בסך " + (10 + k) + " ₪"]);
+  }
+  setupEnv({ transactions: rows });
+
+  var calSms = "היי, ב-23/12 בוצעה בכרטיס ויזה המסתיים ב-1111 משיכת מזומן בסך 1000 שח.\n" +
+    "אפשר לצפות במידע נוסף באפליקצית כאל\nhttps://www.cal-online.co.il/mobile?link=example\nתמיד לשירותך,\nכאל";
+  eq(send("Cal", calSms), "Ignored: Duplicate Cash Withdrawal");
+  eq(txRows().length, 21);
+});
+
+test("Rule D: allows different cash withdrawal amount on same day and same amount on different day", function () {
+  var calSms500 = "היי, ב-23/12 בוצעה בכרטיס ויזה המסתיים ב-1111 משיכת מזומן בסך 500 שח.\n" +
+    "אפשר לצפות במידע נוסף באפליקצית כאל\nhttps://www.cal-online.co.il/mobile?link=example\nתמיד לשירותך,\nכאל";
+  var calSms1000 = "היי, ב-23/12 בוצעה בכרטיס ויזה המסתיים ב-1111 משיכת מזומן בסך 1000 שח.\n" +
+    "אפשר לצפות במידע נוסף באפליקצית כאל\nhttps://www.cal-online.co.il/mobile?link=example\nתמיד לשירותך,\nכאל";
+
+  setupEnv({
+    transactions: [[minutesAgo(15), "Cal", 1000, "Cash Withdraw", "ב-משיכת מזומנים בינ\"ל בסך ₪1000 בכרטיס ויזה 1111, פרטים נוספים בעוד רגע באפליקציה >"]]
+  });
+  eq(send("Cal", calSms500), "Success");
+  eq(txRows().length, 2);
+
+  setupEnv({
+    transactions: [[hoursAgo(26), "Cal", 1000, "Cash Withdraw", "ב-משיכת מזומנים בינ\"ל בסך ₪1000 בכרטיס ויזה 1111, פרטים נוספים בעוד רגע באפליקציה >"]]
+  });
+  eq(send("Cal", calSms1000), "Success");
+  eq(txRows().length, 2);
+});
+
+test("Rule D helper: handles same-day 9h gap, midnight cross-source crossover, and rejects next-day >2h gap", function () {
+  var pushRow = { category: "Cash Withdraw", amount: 1000, rawText: "ב-משיכת מזומנים בינ\"ל בסך ₪1000 בכרטיס ויזה 1111, פרטים נוספים בעוד רגע באפליקציה >" };
+  var smsRow = { category: "Cash Withdraw", amount: 1000, rawText: "היי, ב-23/12 בוצעה בכרטיס ויזה המסתיים ב-1111 משיכת מזומן בסך 1000 שח.\nתמיד לשירותך,\nכאל" };
+
+  eq(isCashWithdrawalDuplicate(pushRow, smsRow, new Date(2026, 11, 23, 9, 0, 0), new Date(2026, 11, 23, 18, 30, 0)), true, "same calendar day 9.5h apart");
+  eq(isCashWithdrawalDuplicate(pushRow, smsRow, new Date(2026, 11, 23, 23, 50, 0), new Date(2026, 11, 24, 0, 10, 0)), true, "cross-source across midnight within 2h");
+  eq(isCashWithdrawalDuplicate(pushRow, smsRow, new Date(2026, 11, 22, 10, 0, 0), new Date(2026, 11, 23, 10, 0, 0)), false, "different calendar days 24h apart");
+});
+
+test("Cal App Push regular purchase format extracts merchant cleanly (not trailing app text)", function () {
+  setupEnv({ categories: [["קפה ארומה", "Restaurants"]] });
+  var push = "ב-קפה ארומה בסך ₪18 בכרטיס ויזה 1111, פרטים נוספים בעוד רגע באפליקציה >";
+  eq(send("כאל", push), "Success");
+  eq(lastTx().merchant, "קפה ארומה");
+  eq(lastTx().amount, 18);
+  eq(lastTx().category, "Restaurants");
 });
 
 // =====================================================================
