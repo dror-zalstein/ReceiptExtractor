@@ -805,3 +805,49 @@ function isCashWithdrawalDuplicate(existingRow, incoming, existingDate, nowDate)
   var diffSeconds = Math.abs(dB.getTime() - dA.getTime()) / 1000;
   return diffSeconds < 7200 && detectSourceKind(existingRow.rawText) !== detectSourceKind(incoming.rawText);
 }
+
+/**
+ * Parses geographic coordinates from MacroDroid query parameters (`location` as "lat,lng"
+ * or Google Maps URL, or separate `lat` & `lng` params).
+ * Returns canonical "lat,lng" (6 decimal places, never misparsed by Sheets as a number),
+ * or "0,0" when missing, empty, unresolved magic text, out-of-range, or zero.
+ */
+function parseLocation(rawLocation, rawLat, rawLng) {
+  var lat = NaN;
+  var lng = NaN;
+
+  var locStr = String(rawLocation === undefined || rawLocation === null ? "" : rawLocation).trim();
+  // Ignore unresolved MacroDroid magic text like "{last_loc_latlong}" or "{lv=clean_location}"
+  if (locStr && locStr.indexOf("{") === -1 && locStr.indexOf("}") === -1) {
+    var m = locStr.match(/(-?\d{1,3}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)/);
+    if (m) {
+      lat = Number(m[1]);
+      lng = Number(m[2]);
+    }
+  }
+
+  if (isNaN(lat) || isNaN(lng)) {
+    var latStr = String(rawLat === undefined || rawLat === null ? "" : rawLat).trim();
+    var lngStr = String(rawLng === undefined || rawLng === null ? "" : rawLng).trim();
+    if (latStr && lngStr &&
+        latStr.indexOf("{") === -1 && lngStr.indexOf("{") === -1 &&
+        /^-?\d{1,3}(?:\.\d+)?$/.test(latStr) && /^-?\d{1,3}(?:\.\d+)?$/.test(lngStr)) {
+      lat = Number(latStr);
+      lng = Number(lngStr);
+    }
+  }
+
+  if (isNaN(lat) || isNaN(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    return "0,0";
+  }
+  if (Math.abs(lat) < 1e-6 && Math.abs(lng) < 1e-6) {
+    return "0,0";
+  }
+  return lat.toFixed(6) + "," + lng.toFixed(6);
+}
+
+/** True when a stored Location cell value is missing, blank, or placeholder "0,0". */
+function isEmptyLocation(loc) {
+  var s = String(loc === undefined || loc === null ? "" : loc).trim();
+  return !s || s === "0,0" || s === "0.0,0.0" || s === "0.000000,0.000000";
+}

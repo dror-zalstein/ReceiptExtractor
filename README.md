@@ -10,19 +10,19 @@ Whenever you pay with Google Wallet or receive a bank/credit card SMS or app not
 
 ```mermaid
 flowchart TD
-    A["Android Phone<br/>(Google Wallet / Card Apps / Bank SMS)"] -->|"Notification or SMS Trigger"| B["MacroDroid<br/>HTTP GET (?merchant=...&text=...)"]
+    A["Android Phone<br/>(Google Wallet / Card Apps / Bank SMS)"] -->|"Notification or SMS Trigger"| B["MacroDroid<br/>Force Location Update + HTTP GET<br/>(?merchant=...&text=...&location=...)"]
     B -->|"HTTPS GET"| C["Google Apps Script Web App (doGet)"]
     C --> D["Log raw params to 'Debug' tab"]
     D --> E["Spam & Multi-Layer Ad Filter<br/>(findAdReason)"]
     E -->|"Promo / No Amount"| X["Return 'Ignored: ...'"]
-    E -->|"Valid Transaction"| F["Parse Merchant & Amount<br/>+ Live FX Conversion to ILS"]
+    E -->|"Valid Transaction"| F["Parse Merchant, Amount & Location<br/>+ Live FX Conversion to ILS"]
     F --> G{"Match in 'Categories' Cache?"}
     G -->|"Hit"| I["Acquire LockService (30s)"]
     G -->|"Miss"| H["Gemini 3.8 Flash + 3.5 Flash-Lite<br/>(getGeminiCategory)"]
     H --> I
-    I --> J{"Duplicate Check (Last 15 rows)<br/>Rule A: <60s | Rule B: <12h"}
-    J -->|"Duplicate"| Y["Return 'Ignored: Rapid Duplicate / Ghost Replay'"]
-    J -->|"Unique"| K["Append to 'Transactions'<br/>+ Cache new merchant"]
+    I --> J{"Duplicate Check (Last 50 rows)<br/>Rule A: <60s | Rule B: <12h<br/>Rule C: Cross-Source <30m | Rule D: Same-Day Cash"}
+    J -->|"Duplicate"| Y["Upgrade generic merchant / 0,0 location<br/>Return 'Ignored: ... Duplicate'"]
+    J -->|"Unique"| K["Append to 'Transactions' (Cols A–F)<br/>+ Cache new merchant"]
     L["Daily Time Trigger"] --> M["checkAndNotify()"]
     M --> N["Read 'Dashboard' (E:G) & 24h deltas<br/>+ Build YTD & 30-Day Avg Charts"]
     N --> O["Send HTML Report + PNGs via Telegram Bot"]
@@ -34,10 +34,10 @@ flowchart TD
 
 | File | Purpose |
 | :--- | :--- |
-| [`קוד.js`](קוד.js) | Apps Script entry points (`doGet`, `onOpen`, `checkAndNotify`), `LockService` deduplication, Gemini API call, currency conversion, and `Wallet Tools` repair utilities. *(Named in Hebrew to match the bound Apps Script project file.)* |
-| [`parsing.js`](parsing.js) | Pure parsing and validation helpers (`findAdReason`, `parseMerchant`, `extractAmount`, `parseLocaleNumber`, `isMerchantMatch`, `normalizeCategory`, `CATEGORIES`). Contains zero Apps Script calls so it runs identically in Node and Apps Script. |
+| [`קוד.js`](קוד.js) | Apps Script entry points (`doGet`, `onOpen`, `checkAndNotify`), `LockService` deduplication (Rules A–D), Gemini API call, currency conversion, and `Wallet Tools` repair/migration utilities (`backfillMissingLocations`, etc.). *(Named in Hebrew to match the bound Apps Script project file.)* |
+| [`parsing.js`](parsing.js) | Pure parsing and validation helpers (`findAdReason`, `parseMerchant`, `extractAmount`, `parseLocation`, `parseLocaleNumber`, `isMerchantMatch`, `isCrossSourceDuplicate`, `isCashWithdrawalDuplicate`, `normalizeCategory`, `CATEGORIES`). Contains zero Apps Script calls so it runs identically in Node and Apps Script. |
 | [`appsscript.json`](appsscript.json) | Apps Script manifest (`Asia/Jerusalem` timezone, V8 runtime, Web App `USER_DEPLOYING` + `ANYONE_ANONYMOUS`). |
-| [`tests.js`](tests.js) | Local Node.js test suite (103 tests) that loads `parsing.js` and `קוד.js` into a mocked Apps Script `vm` context. Excluded from `clasp push` via `.claspignore`. |
+| [`tests.js`](tests.js) | Local Node.js test suite (120 tests) that loads `parsing.js` and `קוד.js` into a mocked Apps Script `vm` context. Excluded from `clasp push` via `.claspignore`. |
 | [`.clasp.json.example`](.clasp.json.example) | Template for binding [`clasp`](https://github.com/google/clasp) to your own Apps Script project. Real `.clasp.json` is gitignored. |
 | [`.claspignore`](.claspignore) | Ensures only `appsscript.json`, `parsing.js`, and `קוד.js` are pushed to Apps Script. |
 | [`CONTEXT.md`](CONTEXT.md) | Architectural invariants and "do not touch" safeguards for contributors. |
@@ -59,7 +59,7 @@ flowchart TD
 Create a new Google Sheet (e.g., `Wallet`) and create the following **three tabs** with **exact** case-sensitive names:
 
 ### 1. `Transactions` tab
-Row 1 headers (**Columns A–E**):
+Row 1 headers (**Columns A–F**):
 
 | Column | Header | Type / Notes |
 | :---: | :--- | :--- |
@@ -68,6 +68,9 @@ Row 1 headers (**Columns A–E**):
 | **C** | `Amount` | Numeric amount in **ILS** (`Number`). |
 | **D** | `Category` | Expense category. Can use Google Sheets **Tables / Typed Column** dropdowns (see warning below). |
 | **E** | `Raw Text` | Original notification/SMS body plus optional `[Orig: ...]` or `[UNCONVERTED: ...]` tags. |
+| **F** | `Location` | Geographic coordinates `"lat,lng"` (6 decimal places, e.g., `32.085300,34.781768`) captured by MacroDroid at transaction time, or `"0,0"` when unavailable / sent by older MacroDroid clients. |
+
+> **Upgrading an existing 5-column sheet:** Run **Wallet Tools → Backfill Missing Locations (0,0)** once to add the `Location` header in `F1` and populate `"0,0"` for all historical rows in a single batched write.
 
 > **Important — Google Sheets Typed Columns / Tables:**
 > If you convert `Transactions` into a Google Sheets **Table** with a **Dropdown (Typed Column)** on Column D (`Category`), make sure the allowed dropdown options **exactly match** `CATEGORIES` in [`parsing.js`](parsing.js) (plus `Uncategorized`):
@@ -199,23 +202,25 @@ You can upload the script either via the browser editor or using `clasp`.
 
 ## Step 5: Configure MacroDroid on Android
 
-To avoid missing transactions (some banks/cards don't populate amounts inside Google Wallet notifications, while contactless Wallet payments may appear before or separately from card SMSes), configure a single unified macro (`Wallet Backup`) that listens to both **App Notifications** and **Bank/Card SMSes** and routes them into one `HTTP Request (GET)` action. `LockService` + deduplication Rules A & B automatically prevent double entries.
+To avoid missing transactions (some banks/cards don't send SMS below 50 ₪, while contactless Wallet payments may appear separately from card SMSes or app pushes), configure a single unified macro (`Wallet Backup`) that listens to **App Notifications** and **Bank/Card SMSes**, refreshes GPS coordinates, and routes everything into one `HTTP Request (GET)` action. `LockService` + deduplication Rules A–D automatically prevent double entries.
+
+> **Backwards compatibility:** Older devices/macros that only send `merchant` and `text` (without `location`) continue to work seamlessly — the backend stores `"0,0"` in Column F.
 
 ### 1. Triggers (Red)
 Add three triggers to the macro:
 
 1. **Google Wallet Notification:**
    - **Device Events → Notification → Notification Received**
-   - **Application:** `Google Wallet`
+   - **Application:** `Google Wallet` (`com.google.android.apps.walletnfcrel`)
    - **Text Content:** `Excludes` → `Preparing your receipt` *(the script also rejects this server-side as a fallback)*
 2. **Bank / Credit Card SMS:**
    - **SMS / Messaging → SMS Received**
    - **Select Contact:** `[Any Number]` *(cards often use alphabetical shortcodes like `Isracard`, `Cal`, `MAX`, or changing numbers)*
    - **Content:** `Contains` → **`בכרטיס`**
      > **Important:** Use **`בכרטיס`** (without the final `ך`), **NOT** `בכרטיסך`! Isracard writes `"בכרטיסך"` while Cal writes `"בכרטיס"`. Matching `"בכרטיס"` captures **both** issuers.
-3. **Cibus / Pluxee (and optional card apps):**
+3. **Cibus / Pluxee & Card Apps:**
    - **Device Events → Notification → Notification Received**
-   - **Application:** `Cibus-Pluxee` *(you can also add `Isracard`, `Cal`, or `MAX` if you prefer app push notifications)*
+   - **Applications:** `Cibus-Pluxee` (`com.sodexo.mysodexo`), `כאל` / Cal (`com.onoapps.cal4u`) *(you can also add `ישראכרט` / Isracard or `MAX` to this same trigger if you prefer app push notifications)*
    - **Text Content:** `Any Content`
 
 ### 2. Local Variables
@@ -224,37 +229,146 @@ In the macro's **Local Variables** drawer (bottom bar), create two **String** va
 - `clean_text`
 
 ### 3. Actions (Blue)
-Add the following actions in order:
+Add the following **11 actions** in exact order:
 
 1. **Set Local Variable (`clean_merchant`):** `(empty)`
 2. **Set Local Variable (`clean_text`):** `(empty)`
 3. **If (`Trigger Fired`):** `SMS from Any Number: Contains: בכרטיס`
-   - **Set Local Variable (`clean_merchant`):** `{sms_number}`
-   - **Set Local Variable (`clean_text`):** `{sms_message}`
-4. **Else If (`Trigger Fired`):** `Notification Received (Google Wallet)` **OR** `Notification Received (Cibus-Pluxee)`
-   - **Set Local Variable (`clean_merchant`):** `{not_title}`
-   - **Set Local Variable (`clean_text`):** `{notification}`
-5. **End If**
-6. **Web Interactions → HTTP Request (GET):**
-   - **Settings tab → Request Method:** `GET`
-   - **Settings tab → URL:**
-     ```text
-     https://script.google.com/macros/s/<YOUR_DEPLOYMENT_ID>/exec
-     ```
-   - **Settings tab → Request timeout:** `45` seconds *(allows headroom for `LockService` wait + Gemini Google Search lookup)*
-   - **Query Params tab:**
-     - `merchant` = `{lv=clean_merchant}`
-     - `text` = `{lv=clean_text}`
-     *(MacroDroid automatically URL-encodes values in the `Query Params` tab so Hebrew text, `%`, `&`, `+`, and newlines don't break the request. If your version shows a `URL Encode` checkbox, keep it enabled.)*
+   - **4. Set Local Variable (`clean_merchant`):** `{sms_number}`
+   - **5. Set Local Variable (`clean_text`):** `{sms_message}`
+6. **Else If (`Trigger Fired`):** `Notification Received (Google Wallet)` **OR** `Notification Received (Cibus-Pluxee, כאל)`
+   - **7. Set Local Variable (`clean_merchant`):** `{not_title}`
+   - **8. Set Local Variable (`clean_text`):** `{notification}`
+9. **End If**
+10. **Location → Force Location Update:**
+    - Select **Block next actions until complete**
+    - Set **Timeout (s):** `10` *(usually resolves in 1–2s via Fused Location; indoors without GPS it times out cleanly at 10s so the transaction is still sent immediately)*
+11. **Web Interactions → HTTP Request (GET):**
+    - **Settings tab → Request Method:** `GET`
+    - **Settings tab → URL:**
+      ```text
+      https://script.google.com/macros/s/<YOUR_DEPLOYMENT_ID>/exec
+      ```
+    - **Settings tab → Follow redirects:** Enabled
+    - **Settings tab → Request timeout:** `45` seconds *(allows headroom for `LockService` wait + Gemini lookup)*
+    - **Query Params tab:**
+      | Parameter Name | Value (MacroDroid Magic Text) | Required? |
+      | :--- | :--- | :---: |
+      | `merchant` | `{lv=clean_merchant}` | Yes |
+      | `text` | `{lv=clean_text}` | Yes |
+      | `location` | `{last_loc_latlong}` *(Magic Text: **Last known location (lat,lon)**)* | Optional *(defaults to `0,0`)* |
+      *(MacroDroid automatically URL-encodes values in the `Query Params` tab so Hebrew text, `%`, `&`, `+`, and newlines don't break the request.)*
 
 ### 4. Recommended Android System Settings for Reliability
 - **Battery Optimization:** Set MacroDroid to **Unrestricted** (Settings → Apps → MacroDroid → Battery → Unrestricted) so Android does not kill triggers in the background.
-- **Permissions:** Grant MacroDroid **Notification Access**, **SMS**, and **Allow background data usage**.
-- **Verify:** Make a small test purchase or send a test HTTP GET from MacroDroid, then check the **`Debug`** tab in your Google Sheet to confirm the payload arrived.
+- **Permissions:** Grant MacroDroid:
+  - **Notification Access** (Special app access)
+  - **SMS** (Allow)
+  - **Location:** **Allow all the time** + **Use precise location** (`ACCESS_FINE_LOCATION` + `ACCESS_BACKGROUND_LOCATION`, required so `Force Location Update` succeeds when the screen is off after an NFC tap or SMS)
+  - **Allow background data usage**
+- **Card App Push Notifications:** If you added `כאל` (`com.onoapps.cal4u`), make sure Android notifications are enabled for the Cal app **and** transaction push alerts are turned on inside the Cal app settings.
+- **Verify:** Make a small test purchase or tap **Test action** on `HTTP Request (GET)` in MacroDroid, then check the **`Debug`** and **`Transactions`** tabs in your Google Sheet.
 
 Your macro should look like this:
 
 <img src="docs/macrodroid-example.png" alt="MacroDroid Wallet Backup Macro" width="320" />
+
+---
+
+## AI Agent Installation & Automation Playbook
+
+This section is written as a deterministic, machine-actionable specification so an AI agent (coding assistant or Android ADB agent) can deploy the entire pipeline and configure MacroDroid end-to-end without guesswork.
+
+### 1. Backend Deployment Checklist (CLI)
+1. **Verify local code & tests:**
+   ```bash
+   node tests.js
+   ```
+   Expected: `0 Failed` (`120 Passed, 0 Failed`).
+2. **Bind Google Apps Script via `clasp`:**
+   - Copy `.clasp.json.example` → `.clasp.json` and fill `"scriptId"` with the bound Google Sheet's Apps Script ID (never commit `.clasp.json`).
+   - Verify `.claspignore` excludes `tests.js` and `README.md` so only `appsscript.json`, `parsing.js`, and `קוד.js` are pushed.
+3. **Push & deploy Web App:**
+   - Initial deploy: `clasp push --force && clasp deploy -d "Initial deploy"` (record `<DEPLOYMENT_ID>`).
+   - Subsequent updates (preserves the same `/exec` URL in MacroDroid):
+     ```bash
+     clasp push --force
+     clasp deploy -i <DEPLOYMENT_ID> -d "<short change description>"
+     ```
+4. **Configure required Apps Script `Script Properties`** (Apps Script UI → Project Settings → Script Properties):
+   - `TELEGRAM_BOT_TOKEN` — Telegram Bot HTTP API token
+   - `TELEGRAM_CHAT_IDS` — comma-separated numeric chat IDs
+   - `GEMINI_API_KEY` — Google AI Studio API key
+5. **Create Google Sheet tabs & headers** (case-sensitive names):
+   - `Transactions`: Row 1 = `["Date", "Merchant", "Amount", "Category", "Raw Text", "Location"]` (if upgrading an existing sheet, run `backfillMissingLocations` from `Wallet Tools`).
+   - `Categories`: Row 1 = `["Merchant", "Category"]`.
+   - `Dashboard`: Columns `E:G` starting Row 2 = `[Category, Budget, Spent]`.
+   - `Debug`: auto-created on first webhook hit.
+6. **Create daily Apps Script trigger:** Time-driven → Day timer → function `checkAndNotify` (Deployment: `Head`).
+
+### 2. Webhook API Contract (`doGet`)
+- **Endpoint:** `GET https://script.google.com/macros/s/<DEPLOYMENT_ID>/exec`
+- **Query Parameters:**
+  - `merchant` *(string, optional, defaults to `"SMS"`)* — Notification title (`{not_title}`) or SMS sender (`{sms_number}`).
+  - `text` *(string, required)* — Notification body (`{notification}`) or SMS message (`{sms_message}`).
+  - `location` *(string, optional)* — `"lat,lng"` (e.g., `32.085300,34.781768`) or Google Maps URL containing `lat,lng`. Also accepts `loc`, or separate `lat` + `lng`/`lon`. Missing, empty, unresolved `{...}` magic text, or invalid values default to `"0,0"`.
+- **Expected plain-text responses:**
+  - `Success` — saved to `Transactions` (6 columns: `Date, Merchant, Amount, Category, Raw Text, Location`).
+  - `Ignored: Temporary` / `Ignored: Ad` / `Ignored: SMS Ad` / `Ignored: No Amount` — filtered before save.
+  - `Ignored: Rapid Duplicate` / `Ignored: Ghost Replay` / `Ignored: Cross-Source Duplicate` / `Ignored: Duplicate Cash Withdrawal` — deduplicated (and upgrades generic merchant / `"0,0"` location in-place when richer data arrives).
+  - `Error: Busy, retry later` — `LockService` timeout (30s).
+
+### 3. Machine-Readable MacroDroid Specification (`Wallet Backup`)
+When configuring MacroDroid (either manually or via ADB UI automation):
+
+```yaml
+macro_name: Wallet Backup
+enabled: true
+local_variables:
+  - { name: clean_merchant, type: String }
+  - { name: clean_text, type: String }
+triggers:
+  - type: NotificationTrigger # Event: Notification Received
+    packages: [com.google.android.apps.walletnfcrel] # Google Wallet
+    text_filter: { mode: excludes, value: "Preparing your receipt", ignore_case: true }
+  - type: IncomingSMSTrigger # Contact: Any Number
+    content_filter: { mode: contains, value: "בכרטיס", ignore_case: true }
+  - type: NotificationTrigger # Event: Notification Received
+    packages:
+      - com.sodexo.mysodexo # Cibus-Pluxee
+      - com.onoapps.cal4u   # כאל (Cal)
+    text_filter: { mode: any }
+actions:
+  - SetLocalVariable: { var: clean_merchant, value: "" }
+  - SetLocalVariable: { var: clean_text, value: "" }
+  - If: { constraint: TriggerFired, trigger: IncomingSMSTrigger }
+  -   SetLocalVariable: { var: clean_merchant, value: "{sms_number}" }
+  -   SetLocalVariable: { var: clean_text, value: "{sms_message}" }
+  - ElseIf: { logic: OR, constraints: [TriggerFired(WalletTrigger), TriggerFired(CibusCalTrigger)] }
+  -   SetLocalVariable: { var: clean_merchant, value: "{not_title}" }
+  -   SetLocalVariable: { var: clean_text, value: "{notification}" }
+  - EndIf
+  - ForceLocationUpdate: { block_next_actions: true, timeout_seconds: 10 }
+  - HttpRequest:
+      method: GET
+      url: "https://script.google.com/macros/s/<YOUR_DEPLOYMENT_ID>/exec"
+      follow_redirects: true
+      timeout_seconds: 45
+      query_params:
+        - { name: merchant, value: "{lv=clean_merchant}" }
+        - { name: text, value: "{lv=clean_text}" }
+        - { name: location, value: "{last_loc_latlong}" }
+constraints: []
+```
+
+### 4. ADB Automation Notes for AI Agents (Android USB Debugging)
+If an AI agent is configuring MacroDroid directly on a connected Android device via `adb`:
+- **Inspect existing macros read-only:** MacroDroid saves plain JSON backups at `/sdcard/Android/data/com.arlosoft.macrodroid/files/MacroDroid/AutoBackup/*.mdr`. Pull the newest `.mdr` to inspect exact macro names, trigger `m_SIGUID`s, and actions before touching the UI.
+- **Preserve `m_SIGUID` on edits:** MacroDroid's `ElseIf` (`TriggerThatInvokedConstraint`) binds to triggers by `m_siGuidThatInvoked`. Adding a new payment app (like `com.onoapps.cal4u`) into an *existing* `NotificationTrigger` automatically updates `ElseIf` without editing Actions.
+- **Never guess tap coordinates:** Launch `am start -n com.arlosoft.macrodroid/.homescreen.NewHomeScreenActivity`, dump UI via `adb shell uiautomator dump /sdcard/ui.xml`, parse `bounds="[x1,y1][x2,y2]"` locally, and tap exact centers. Always delete temporary files from `/sdcard/` afterward.
+- **Hebrew input & soft keyboard pitfalls:** `adb shell input text` drops non-ASCII characters (including Hebrew like `כאל` or `בכרטיס`). In MacroDroid's app picker, scroll down past `Z` to find Hebrew app names (or verify `com.onoapps.cal4u` under `app_package`), and dismiss the soft keyboard with `adb shell input keyevent 111` (Escape) before tapping lower-half rows so taps don't hit keyboard keys.
+- **Runtime permissions on OEM ROMs (ColorOS / OxygenOS / Realme / MIUI):** `adb shell pm grant` often throws `SecurityException: GRANT_RUNTIME_PERMISSIONS` unless "Disable Permission Monitoring" is enabled. Instead, launch the official Settings screen (`adb shell am start -a android.settings.APPLICATION_DETAILS_SETTINGS -d package:com.arlosoft.macrodroid`), navigate to **Permissions → Location**, select **Allow all the time** + **Precise**, and verify via `adb shell dumpsys package com.arlosoft.macrodroid | grep LOCATION` that `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, and `ACCESS_BACKGROUND_LOCATION` all report `granted=true`.
+- **Privacy when capturing documentation screenshots:** Crop out the Android status bar (clock, carrier, notification icons) and redact the `<DEPLOYMENT_ID>` inside `HTTP Request (GET)` before committing any image to Git.
 
 ---
 
@@ -271,6 +385,7 @@ When you open the spreadsheet, `onOpen()` adds a **`Wallet Tools`** menu with ma
 | **Fix Zero Amounts** | `fixZeroAmounts()` | Re-runs `extractAmount()` on rows where `Amount` is `0` or blank. |
 | **Remove SMS Ad Transactions** | `fixAdTransactions()` | Retroactively deletes rows from `Transactions` that match the live multi-layer ad filter (`findAdReason`). |
 | **Fix Unconverted Foreign Transactions** | `fixUnconvertedForeignTransactions()` | Finds unconverted USD/EUR/CZK/GBP rows (including `[UNCONVERTED: ...]` rows from failed live lookups) and converts them using **historical daily exchange rates** for each row's exact date via `frankfurter.app`. |
+| **Backfill Missing Locations (0,0)** | `backfillMissingLocations()` | Ensures Column F has header `Location` and backfills every historical `Transactions` row with a blank Location cell to `"0,0"` in a single batched write (preserving any existing coordinates). |
 
 ---
 
@@ -282,13 +397,13 @@ All pure parsing logic is shared between Google Apps Script and Node.js.
 node tests.js
 ```
 
-`tests.js` loads `parsing.js` and `קוד.js` into Node's `vm` with mocked Apps Script services (`SpreadsheetApp`, `LockService`, `PropertiesService`, `UrlFetchApp`, `Charts`, `ContentService`, `Utilities`) and executes **103 unit and regression tests** covering:
+`tests.js` loads `parsing.js` and `קוד.js` into Node's `vm` with mocked Apps Script services (`SpreadsheetApp`, `LockService`, `PropertiesService`, `UrlFetchApp`, `Charts`, `ContentService`, `Utilities`) and executes **120 unit and regression tests** covering:
 - Ad/promo filtering and safety words
-- Israeli card SMS formats (Isracard, Cal, MAX, Cibus, Google Wallet)
+- Israeli card SMS & App Push formats (Isracard, Cal SMS + Cal App Push, MAX, Cibus, Google Wallet)
 - Locale number parsing, Unicode direction marks, and currency conversion
 - Cache fuzzy matching & poisoning prevention
 - Gemini JSON/grounding parsing and Script Properties validation
-- `LockService` concurrency, Rapid Duplicate, Ghost Replay, and Telegram HTML escaping
+- `LockService` concurrency, Rules A–D deduplication (Rapid Duplicate, Ghost Replay, 30m Cross-Source, Same-Day Cash Withdrawal), Telegram HTML escaping, and Geolocation (`0,0` fallback + backfill)
 
 You can also run `runUnitTests()` directly inside the Apps Script editor for a quick sanity check.
 
@@ -342,9 +457,12 @@ You can also run `runUnitTests()` directly inside the Apps Script editor for a q
   1. MacroDroid fires multiple webhooks within milliseconds of a purchase (concurrency race condition).
   2. Android Notification Grouping occasionally replays old notifications hours later ("Ghost Replay").
 - **How It Was Fixed:**
-  - `doGet` acquires `LockService.getScriptLock().waitLock(30000)` before checking duplicates and writing. (Gemini AI calls happen *before* the lock so slow API calls don't cause lock timeouts.)
+  - `doGet` acquires `LockService.getScriptLock().waitLock(30000)` before scanning the last 50 rows and writing. (Gemini AI calls happen *before* the lock so slow API calls don't cause lock timeouts.)
   - **Rule A (Rapid Duplicate):** Drops any transaction with the same amount (`< 0.01` diff) arriving within **60 seconds**.
   - **Rule B (Ghost Replay):** Drops any transaction with the same amount and **identical `Raw Text`** arriving within **12 hours** (`43200` seconds).
+  - **Rule C (Cross-Source Duplicate):** Drops any transaction from a **different** notification channel (e.g., Google Wallet / Cal App Push vs delayed SMS) with a matching amount (or matching foreign `[Orig:]` amount within 2%) and compatible merchant (including English Wallet vs Hebrew SMS) arriving within **30 minutes** (`1800` seconds).
+  - **Rule D (Same-Day Cash Withdrawal Duplicate):** Drops duplicate `Cash Withdraw` notifications for the exact same amount on the **same calendar day** (plus cross-source duplicates within 2 hours across midnight).
+  - Whenever Rule A/C/D drops a duplicate that carries a better merchant name or real coordinates (replacing `"0,0"`), it upgrades the existing row in-place.
 
 </details>
 

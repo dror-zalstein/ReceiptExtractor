@@ -19,6 +19,11 @@ function doGet(e) {
   // 1. Get Data
   var rawMerchant = e.parameter.merchant || "SMS";
   var rawText = e.parameter.text || "";
+  var location = parseLocation(
+    e.parameter.location || e.parameter.loc,
+    e.parameter.lat,
+    e.parameter.lng || e.parameter.lon
+  );
 
   // --- SPAM FILTER ---
   if (rawMerchant.indexOf("Preparing your receipt") > -1) {
@@ -117,8 +122,8 @@ function doGet(e) {
     if (lastRow > 1) {
       // Look back at the last 50 rows (covers a full day for same-day cash withdrawal dedup)
       var startRow = Math.max(2, lastRow - 49);
-      // Fetch Date (0), Merchant (1), Amount (2), Category (3), and Raw Text (4) — Cols A to E
-      var recentData = sheet.getRange(startRow, 1, lastRow - startRow + 1, 5).getValues();
+      // Fetch Date (0), Merchant (1), Amount (2), Category (3), Raw Text (4), Location (5) — Cols A to F
+      var recentData = sheet.getRange(startRow, 1, lastRow - startRow + 1, 6).getValues();
       var now = new Date();
 
       for (var i = 0; i < recentData.length; i++) {
@@ -127,6 +132,7 @@ function doGet(e) {
         var rAmount = Number(recentData[i][2]);
         var rCategory = String(recentData[i][3] || "").trim();
         var rRawText = recentData[i][4]; // Column E
+        var rLocation = String(recentData[i][5] || "").trim(); // Column F
 
         var diffSeconds = Math.abs(now - rDate) / 1000;
         var isAmountMatch = Math.abs(rAmount - amount) < 0.01;
@@ -134,7 +140,7 @@ function doGet(e) {
         // RULE A: Machine Gun (Technical Glitch)
         // Same Amount + Arrived within 60 seconds
         if (isAmountMatch && diffSeconds < 60) {
-          upgradeDuplicateRowIfNeeded_(sheet, startRow + i, rMerchant, rCategory, merchant, category, shouldCache);
+          upgradeDuplicateRowIfNeeded_(sheet, startRow + i, rMerchant, rCategory, rLocation, merchant, category, location, shouldCache);
           console.log("❌ Rejected: Rapid Duplicate (Row " + (startRow + i) + ")");
           return ContentService.createTextOutput("Ignored: Rapid Duplicate");
         }
@@ -155,7 +161,7 @@ function doGet(e) {
               rDate,
               now
             )) {
-          upgradeDuplicateRowIfNeeded_(sheet, startRow + i, rMerchant, rCategory, merchant, category, shouldCache);
+          upgradeDuplicateRowIfNeeded_(sheet, startRow + i, rMerchant, rCategory, rLocation, merchant, category, location, shouldCache);
           console.log("❌ Rejected: Duplicate Cash Withdrawal (Row " + (startRow + i) + ")");
           return ContentService.createTextOutput("Ignored: Duplicate Cash Withdrawal");
         }
@@ -168,7 +174,7 @@ function doGet(e) {
               { merchant: merchant, amount: amount, rawText: rawText },
               diffSeconds
             )) {
-          upgradeDuplicateRowIfNeeded_(sheet, startRow + i, rMerchant, rCategory, merchant, category, shouldCache);
+          upgradeDuplicateRowIfNeeded_(sheet, startRow + i, rMerchant, rCategory, rLocation, merchant, category, location, shouldCache);
           console.log("❌ Rejected: Cross-Source Duplicate (Row " + (startRow + i) + ")");
           return ContentService.createTextOutput("Ignored: Cross-Source Duplicate");
         }
@@ -176,13 +182,13 @@ function doGet(e) {
     }
 
     try {
-      sheet.appendRow([new Date(), merchant, amount, category, rawText]);
+      sheet.appendRow([new Date(), merchant, amount, category, rawText, location]);
     } catch (appendErr) {
       if (category !== "Uncategorized" && /column|validation|dropdown|typed/i.test(String(appendErr))) {
         console.log("⚠️ Category '" + category + "' rejected by sheet validation, falling back to Uncategorized: " + appendErr.toString());
         category = "Uncategorized";
         shouldCache = false;
-        sheet.appendRow([new Date(), merchant, amount, category, rawText]);
+        sheet.appendRow([new Date(), merchant, amount, category, rawText, location]);
       } else {
         throw appendErr;
       }
@@ -212,6 +218,7 @@ function onOpen() {
     .addItem('Fix Zero Amounts', 'fixZeroAmounts')
     .addItem('Remove SMS Ad Transactions', 'fixAdTransactions')
     .addItem('Fix Unconverted Foreign Transactions', 'fixUnconvertedForeignTransactions')
+    .addItem('Backfill Missing Locations (0,0)', 'backfillMissingLocations')
     .addToUi();
 }
 
@@ -1487,23 +1494,85 @@ function addToMerchantCache(merchantName, category, skipFlush) {
 }
 
 /**
- * Upgrades an existing generic row (e.g. "Cal" / "SMS" / "Uncategorized") in-place
- * when a cross-source or rapid duplicate arrives carrying a resolved merchant name.
+ * Upgrades an existing generic row (e.g. "Cal" / "SMS" / "Uncategorized") or empty/"0,0"
+ * location in-place when a cross-source or rapid duplicate arrives carrying richer details.
  */
-function upgradeDuplicateRowIfNeeded_(sheet, rowNum, existingMerchant, existingCategory, newMerchant, newCategory, shouldCache) {
+function upgradeDuplicateRowIfNeeded_(sheet, rowNum, existingMerchant, existingCategory, existingLocation, newMerchant, newCategory, newLocation, shouldCache) {
   var isCashIssuerUpgrade = existingCategory === "Cash Withdraw" &&
     existingMerchant === "ATM" &&
     /^(?:Cal|Isracard|MAX|Amex|Diners)$/.test(newMerchant);
+  var shouldUpgradeMerchant = isCashIssuerUpgrade || (isGenericMerchant(existingMerchant) && !isGenericMerchant(newMerchant));
+  var shouldUpgradeLocation = isEmptyLocation(existingLocation) && !isEmptyLocation(newLocation);
 
-  if (!isCashIssuerUpgrade && (!isGenericMerchant(existingMerchant) || isGenericMerchant(newMerchant))) return;
+  if (!shouldUpgradeMerchant && !shouldUpgradeLocation) return;
 
-  sheet.getRange(rowNum, 2).setValue(newMerchant);
-  if (!isResolvedCategory(existingCategory) && isResolvedCategory(newCategory)) {
-    sheet.getRange(rowNum, 4).setValue(newCategory);
-    if (shouldCache) addToMerchantCache(newMerchant, newCategory);
+  if (shouldUpgradeMerchant) {
+    sheet.getRange(rowNum, 2).setValue(newMerchant);
+    if (!isResolvedCategory(existingCategory) && isResolvedCategory(newCategory)) {
+      sheet.getRange(rowNum, 4).setValue(newCategory);
+      if (shouldCache) addToMerchantCache(newMerchant, newCategory);
+    }
+  }
+  if (shouldUpgradeLocation) {
+    sheet.getRange(rowNum, 6).setValue(newLocation);
   }
   SpreadsheetApp.flush();
-  console.log("✨ Upgraded duplicate row " + rowNum + " to merchant '" + newMerchant + "'");
+  console.log("✨ Upgraded duplicate row " + rowNum +
+    (shouldUpgradeMerchant ? " merchant='" + newMerchant + "'" : "") +
+    (shouldUpgradeLocation ? " location='" + newLocation + "'" : ""));
+}
+
+/**
+ * Migration / maintenance utility: ensures Column F has header "Location" and
+ * backfills every existing transaction row with a blank Location cell to "0,0"
+ * in a single batched write (never overwrites existing coordinates).
+ */
+function backfillMissingLocations() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName("Transactions");
+  if (!sheet) return;
+
+  var headerCell = sheet.getRange(1, 6, 1, 1);
+  var currentHeader = String(headerCell.getValues()[0][0] || "").trim();
+  var headerAdded = false;
+  if (!currentHeader) {
+    headerCell.setValues([["Location"]]);
+    headerAdded = true;
+  }
+
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) {
+    SpreadsheetApp.flush();
+    if (typeof ss.toast === "function") {
+      ss.toast(headerAdded ? "Added 'Location' header (no transaction rows yet)." : "No transaction rows found.", "Wallet Tools", 5);
+    }
+    return;
+  }
+
+  var locRange = sheet.getRange(2, 6, lastRow - 1, 1);
+  var locValues = locRange.getValues();
+  var updatedCount = 0;
+
+  for (var i = 0; i < locValues.length; i++) {
+    var val = String(locValues[i][0] === undefined || locValues[i][0] === null ? "" : locValues[i][0]).trim();
+    if (!val) {
+      locValues[i][0] = "0,0";
+      updatedCount++;
+    }
+  }
+
+  if (updatedCount > 0) {
+    locRange.setValues(locValues);
+  }
+  if (updatedCount > 0 || headerAdded) {
+    SpreadsheetApp.flush();
+  }
+
+  var msg = "Backfilled " + updatedCount + " row(s) with 0,0" + (headerAdded ? " (added 'Location' header)." : ".");
+  console.log("📍 backfillMissingLocations: " + msg);
+  if (typeof ss.toast === "function") {
+    ss.toast(msg, "Wallet Tools", 8);
+  }
 }
 
 function testAI() {

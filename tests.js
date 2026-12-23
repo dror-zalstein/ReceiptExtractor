@@ -56,6 +56,7 @@ FakeSheet.prototype.getRange = function (row, col, numRows, numCols) {
       }
       return out;
     },
+    getValue: function () { return this.getValues()[0][0]; },
     setValue: function (v) { this.setValues([[v]]); },
     setValues: function (values) {
       for (var r = 0; r < numRows; r++) {
@@ -207,9 +208,12 @@ SOURCE_FILES.forEach(function (f) {
 // Helpers
 // =====================================================================
 
-function send(merchant, text) {
+function send(merchant, text, extraParams) {
   var params = { text: text };
   if (merchant !== undefined) params.merchant = merchant;
+  if (extraParams) {
+    Object.keys(extraParams).forEach(function (k) { params[k] = extraParams[k]; });
+  }
   var out = doGet({ parameter: params });
   return out.text;
 }
@@ -217,7 +221,7 @@ function txRows() { return env.ss.sheets.Transactions.rows.slice(1); }
 function lastTx() {
   var r = txRows()[txRows().length - 1];
   if (!r) return null;
-  return { date: r[0], merchant: r[1], amount: r[2], category: r[3], raw: r[4] };
+  return { date: r[0], merchant: r[1], amount: r[2], category: r[3], raw: r[4], location: r[5] };
 }
 function cachedMerchants() {
   return env.ss.sheets.Categories.rows.slice(1).map(function (r) { return String(r[0]); });
@@ -1606,6 +1610,78 @@ test("Cal App Push regular purchase format extracts merchant cleanly (not traili
   eq(lastTx().merchant, "קפה ארומה");
   eq(lastTx().amount, 18);
   eq(lastTx().category, "Restaurants");
+});
+
+// ---------------------------------------------------------------------
+section("24. Geolocation Column, Legacy Fallback & Backfill");
+
+test("parseLocation normalizes valid coordinates and falls back to '0,0' on missing/invalid/magic-text", function () {
+  eq(parseLocation("32.0853,34.7818"), "32.085300,34.781800");
+  eq(parseLocation(" 32.0852999 , 34.7817676 "), "32.085300,34.781768");
+  eq(parseLocation("-33.8688,151.2093"), "-33.868800,151.209300");
+  eq(parseLocation("https://maps.google.com/maps?q=40.7128,-74.0060"), "40.712800,-74.006000");
+  eq(parseLocation("", "32.0853", "34.7818"), "32.085300,34.781800");
+  eq(parseLocation(undefined), "0,0");
+  eq(parseLocation(""), "0,0");
+  eq(parseLocation("0,0"), "0,0");
+  eq(parseLocation("0.0,0.0"), "0,0");
+  eq(parseLocation("{last_loc_latlong}"), "0,0");
+  eq(parseLocation("Unknown"), "0,0");
+  eq(parseLocation("95.0,34.78"), "0,0");
+  eq(parseLocation("32.08,185.0"), "0,0");
+});
+
+test("doGet saves valid location in Col F and defaults legacy macros (no location param) to '0,0'", function () {
+  setupEnv({ categories: [["Wolt", "Restaurants"]] });
+  eq(send("Wolt", "Payment ₪60", { location: "32.0853,34.7818" }), "Success");
+  eq(lastTx().location, "32.085300,34.781800");
+
+  setupEnv({ categories: [["Wolt", "Restaurants"]] });
+  eq(send("Wolt", "Payment ₪60", { lat: "32.0853", lng: "34.7818" }), "Success");
+  eq(lastTx().location, "32.085300,34.781800");
+
+  // Legacy MacroDroid client (no location param)
+  setupEnv({ categories: [["Wolt", "Restaurants"]] });
+  eq(send("Wolt", "Payment ₪60"), "Success");
+  eq(lastTx().location, "0,0");
+});
+
+test("Duplicate rejection upgrades '0,0' location to real coordinates without overwriting existing real coordinates", function () {
+  setupEnv({
+    categories: [["Wolt", "Restaurants"]],
+    transactions: [[minutesAgo(2), "Wolt", 60, "Restaurants", "עסקה בסך 60.00 ₪ בכרטיס Mastercard ••1111", "0,0"]]
+  });
+  var calSms = "היי, בכרטיס ויזה המסתיים ב 1111 קיבלנו בתאריך 23/12 בקשה לעסקה בWolt בסך 60.00 שח.\n" +
+    "אפשר לראות מידע נוסף על העסקה באפליקציה\nhttps://www.cal-online.co.il/mobile?link=example\nתמיד לשירותך,\nכאל";
+  eq(send("Cal", calSms, { location: "32.0853,34.7818" }), "Ignored: Cross-Source Duplicate");
+  eq(txRows().length, 1);
+  eq(lastTx().location, "32.085300,34.781800");
+
+  // Second check: existing real coordinates must NOT be overwritten by "0,0"
+  setupEnv({
+    categories: [["Wolt", "Restaurants"]],
+    transactions: [[minutesAgo(2), "Wolt", 60, "Restaurants", "עסקה בסך 60.00 ₪ בכרטיס Mastercard ••1111", "32.085300,34.781800"]]
+  });
+  eq(send("Cal", calSms), "Ignored: Cross-Source Duplicate");
+  eq(lastTx().location, "32.085300,34.781800");
+});
+
+test("backfillMissingLocations adds 'Location' header, fills blank cells with '0,0', and preserves existing coordinates", function () {
+  setupEnv({
+    transactions: [
+      [hoursAgo(48), "Wolt", 50, "Restaurants", "Payment ₪50"],
+      [hoursAgo(24), "Aroma", 18, "Restaurants", "Payment ₪18", ""],
+      [hoursAgo(1), "Shufersal", 120, "Groceries", "Payment ₪120", "32.085300,34.781800"]
+    ]
+  });
+  // Verify header starts with only 5 columns (legacy sheet)
+  eq(env.ss.sheets.Transactions.rows[0].length, 5);
+  backfillMissingLocations();
+
+  eq(env.ss.sheets.Transactions.rows[0][5], "Location");
+  eq(txRows()[0][5], "0,0");
+  eq(txRows()[1][5], "0,0");
+  eq(txRows()[2][5], "32.085300,34.781800");
 });
 
 // =====================================================================
